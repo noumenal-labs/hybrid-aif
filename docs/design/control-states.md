@@ -261,7 +261,7 @@ reader sizes takes its level count from the declarations that name it, which mus
 each other: the parent axis of a `C_deps` target; the per-level axis of a modality that
 observes its action node; the length of a per-level `durations` entry. A box in
 `params.control` sizes a continuous node as before. The node is refused only when nothing
-reads or sizes it, in the sentence that lists these ways. The option node of a mind wrapped in `hold` (step-durations.md T9) is the case: the fast tier reads it only
+reads or sizes it, in the sentence that lists these ways. The option node of a mind held for its option (step-durations.md T9; by the `hold` wrapper then, by `run` under `clocks=` since 0.20.0) is the case: the fast tier reads it only
 through a target, a modality or a duration. The sugar form (`controlled=`) keeps its refusal,
 having no other declaration to size an unread node. A node nothing reads or sizes is refused
 where the params meet the System (`initial_priors` and the faces), not at construction, since a

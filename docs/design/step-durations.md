@@ -322,6 +322,13 @@ driving component's decision is routed into the driven view, so a `SharedParamet
 bookkeeping. The fast tier's option node, which it does not choose, is a control node supplied by
 `ActionControl` (N7's held control node); "held" in this section's title means the wrapper, not
 that.*
+*2026-11-28: the wrapper described here (`hold`, `HoldCarry`, `ticks_per_unit`) was removed in
+0.20.0 with the driver module. `run` itself now holds a stepped node that declares
+`params.durations` for the option it chose: the node does not step again until the option's
+rounds have passed, `clocks={node: k}` giving the rounds one unit of duration lasts
+(`couple-and-run.md`, "`clocks=` is only the unit conversion"). The rule that a duration be a whole
+number of rounds and the refusal of a non-identity actuator on a held node's action nodes are
+`run`'s.*
 
 ## Build notes (2026-10-20)
 

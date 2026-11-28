@@ -216,6 +216,8 @@ documented as jit-legal; the check reads the value concretely where it can and s
 fast tier plans no decision for it and drops its action node, and another participant supplies it,
 by `ActionControl` inside a nest or by a wire under `couple`. What is supplied, a level or a
 belief's statistics, is N8's question.*
+*2026-11-28: `hold` was removed in 0.20.0; `run` holds a node that declares `params.durations`
+itself, under `clocks=` (`step-durations.md` T9, the note of this date).*
 *2026-11-06: `run`'s composite form is to write back each round the params of a view that learns and
 to re-take the other views from the composite, at the build (`nesting-and-coupling.md` N4 and its
 amendment A3; `hold`, built, is the clock), so a `SharedParameter` between the tiers will need no

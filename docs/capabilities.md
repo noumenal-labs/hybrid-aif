@@ -336,8 +336,8 @@ What the library can do, shipped only. Details: `project-brief.md` (architecture
   LG noise (Inverse-Gamma/Wishart) and joint head+noise (MNIW)
   posteriors; **anchored forgetting** (decay toward an anchor the
   declaration chooses: its prior, a uniform table, or a given array; a
-  declaration without one does not decay). Per-slot and per-block learning rates with the same
-  wildcard grammar; rates may be traced (in-scan curricula).
+  decay on a declaration without one is refused). Per-slot and per-block learning rates with the
+  same wildcard grammar; rates may be traced (in-scan curricula).
 - Evidence: `System.log_evidence(prior, posterior)` is each slot's closed-form
   log marginal likelihood of the statistics it absorbed (Dirichlet,
   inverse-Gamma, inverse-Wishart, MNIW) with the mass absorbed beside it, a
@@ -460,7 +460,7 @@ What the library can do, shipped only. Details: `project-brief.md` (architecture
   factors, modalities, control nodes, emissions, families, sizes and parent sets, plus each
   family's parametric complexity at resolution `n`, closed form for a table) and a
   `parameters` part (the declared prior's KL from the family's base, Jeffreys for a
-  table and a reference prior at an overridable `scale` for a Gaussian family, closed
+  table and a reference prior of width `reference_scale` for a Gaussian family, closed
   form for the Dirichlet, inverse-Gamma, inverse-Wishart and matrix-normal
   inverse-Wishart priors; the posterior's KL when the prior is passed beside the
   params), per address with an `exact` flag, a link the model gives no closed form
@@ -528,7 +528,7 @@ What the library can do, shipped only. Details: `project-brief.md` (architecture
   level and a state that emits nothing; `check_joint_support` is the
   exhaustive, budgeted diagnostic for the disjunction case factored
   likelihoods cannot express.
-- **Memoryless factors**: `B_deps=()` with a `(levels, num_controls)` table
+- **Memoryless factors**: `B_deps=()` with a `(levels, control_levels)` table
   ticks directly; no self-parent workaround.
 
 ## Two rollouts, and a tier that says what is whose (v0.9)
@@ -704,11 +704,11 @@ What the library can do, shipped only. Details: `project-brief.md` (architecture
   (no action node, no reader), one emission per out-port (no parents, the static kernel
   `"black_box"`) and the types in `System.black_box`, with no factor and no table. `couple` binds
   its ports with `Identify` as any component's (types checked, an undriven in-port leaves the
-  coupling open, a `Clamp` on one refused); `run` steps it with a custom step, which may be
-  arbitrary host Python (hardware, I/O, any Python object as its carry, NumPy or Python numbers
-  returned, checked against the port types and stored in one dtype: an integer level on a level
-  port, a vector of the width, or one number for width 1, on a float port; never traced or
-  compiled), and
+  coupling open, a `Clamp` on one refused); `run` steps it with a custom step, a traced
+  function as every step is (its outputs JAX arrays, checked against the port types and stored in
+  one dtype: an integer level on a level port, a vector of the width, or one number for width 1,
+  on a float port; host-side code on a traced value is refused, so hardware or I/O is driven from
+  the user's own loop over the agent's faces, not by `run`), and
   `env_step(env, params=None, *, actions=None)` is that step for a positional environment (bitwise
   the environment `GenerativeEnv.wrap` steps on the same keys). Every face that needs the inside
   refuses a System that is or holds one, with a sentence: `plan()` and `sample()` as its step, a

@@ -120,7 +120,9 @@ its variables), round 0 included; the reset's checks refuse.
 
 **Replicas.** ``run(..., batch=B)`` runs ``B`` replicas of the closed System by one program:
 replica ``b`` under ``fold_in(key, b)`` (or ``key[b]`` for a stack of ``B`` keys), and inside it
-every key derived as above, so a replica is the unbatched run under its key. The reset is a
+every key derived as above, so a replica is the unbatched run under its key, up to float rounding
+(the vmapped program may fuse a step's reductions differently, a last-place difference that a
+closed loop can grow into a different trajectory). The reset is a
 vmapped call over the replicas and the scan a vmapped scan; a step never sees the replica axis
 (it is handed one replica's view, observations, carry and key). Where several local devices
 exist (accelerators, or a CPU host given ``--xla_force_host_platform_device_count``) the

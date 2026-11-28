@@ -38,7 +38,7 @@ numeric leaf: it is hashable, closed over by `jit`, and patched with
 | `mixture_schedule` | `"runnalls" \| "mode_aligned"` | `"runnalls"` | Mixture compression. `mode_aligned` keeps slots mode-owned and requires `mixture_k % M == 0`; it is needed to filter a factor whose *transition* switches. A switching *observation* (mode parents in `A_deps`) works under either. |
 | `D_deps` | `tuple[tuple[int, ...], ...] \| None` | `None` | Parents of each factor's *initial* prior. Ancestral: parents earlier, tabular families. `None` = all unconditional. |
 | `H_deps` | `tuple[tuple[int, ...], ...] \| None` | `None` | Parents of each factor's *terminal* target. Resolved against the beliefs at the same step, so parents need not be earlier; a factor may not parent its own. |
-| `C_deps` | `tuple[tuple[str, tuple[str, ...]], ...]` | `()` | Parents of each conditional *per-step* target, **by name**: `{"lane": ("u_option",), "cue": ("context",)}` at construction (a key is a state factor's `state_targets` entry or a modality's `obs_targets` entry; a parent a discrete control node or a categorical state factor), stored as pairs sorted by key; `dict(system.C_deps)` to read. The target under a key is a `ConditionalCategorical` (child axis first, then one axis per parent in this order) or a `ConditionalGaussian` (`loc` `(*levels, d)`, `chol` `(*levels, d, d)`; control parents only). At each step the target is resolved under its parents, a clamped control node's level selecting its own distribution and a state parent averaging mean-field, then scored as an unconditional one (the KL in a flat planner, the cross-entropy in a branching one, the closed-loop cross-entropy under `feedback`, whose Riccati pass takes the level's precision). The first structural declaration written by name; `D_deps`, `H_deps` and `B_control_deps` are positional and follow (`design/step-durations.md` T5). |
+| `C_deps` | `tuple[tuple[str, tuple[str, ...]], ...]` | `()` | Parents of each conditional *per-step* target, **by name**: `{"lane": ("u_option",), "cue": ("context",)}` at construction (a key is a state factor's `state_targets` entry or a modality's `obs_targets` entry; a parent a discrete control node or a categorical state factor), stored as pairs sorted by key; `dict(system.C_deps)` to read. The target under a key is a `ConditionalCategorical` (child axis first, then one axis per parent in this order) or a `ConditionalGaussian` (`loc` `(*levels, d)`, `chol` `(*levels, d, d)`; control parents, and on a modality's target under `decomposition="utility_infogain"` categorical state factors too). At each step the target is resolved under its parents, a clamped control node's level selecting its own distribution and a state parent averaging mean-field, then scored as an unconditional one (the KL in a flat planner, the cross-entropy in a branching one, the closed-loop cross-entropy under `feedback`, whose Riccati pass takes the level's precision). The first structural declaration written by name; `D_deps`, `H_deps` and `B_control_deps` are positional and follow (`design/step-durations.md` T5). |
 | `B_control_deps` | `tuple[tuple[int, ...], ...] \| None` | `None` | Per factor, the *controlled* factors whose control slices its transition. State parents are read from the previous step; control parents at the step the control is chosen. The table carries one trailing control axis per entry, in the declared order, each sized by that control node's level count (with equal sizes a misordered table cannot be detected); an empty entry keeps the one size-1 axis. `None` = each controlled factor sliced by its own control. A linear-Gaussian reader takes a discrete node as a mode axis and a continuous one through `G u`; a neural reader takes a continuous node only; a nonlinear reader (`NonlinearGaussianTransition`) hands its map each node's entry, a discrete node as its integer level (also a mode axis of its innovations), a continuous one as its value; policies are over the control nodes. |
 | `modality_names` | `tuple[str, ...]` | generated | One name per modality, in node order; the term-tree and `obs_targets` keys. `None` at construction fills in `modality_{m}`, so the stored field is never `None`. |
 | `state_names` | `tuple[str, ...]` | generated | One name per state factor, in node order; the `epistemic`/`state_targets`/rate keys. `None` at construction fills in `factor_{i}`. No node may be named after a key's reserved first segment (`obs` or a slot word). |
@@ -103,7 +103,7 @@ tuple containers do not load (dict leaves flatten in sorted-name order).
 > level index for a tabular modality, a float array for an LG one.
 >
 > A **memoryless** (reactive) factor is `B_deps[f] = ()` with a table of shape
-> `(levels, num_controls)` and `parent_ndims=1`: the control axis is its only
+> `(levels, control_levels)` and `parent_ndims=1`: the control axis is its only
 > parent axis, and the slice at the control node's level is next tick's distribution.
 > No need to declare the factor as its own parent with a flat table.
 
@@ -1154,22 +1154,22 @@ nothing drives a control node), and the inside is unscored: it is listed under
 `DescriptionLength.unscored`, nothing of it enters `structure`, `parameters` or `total`, and
 `exact` is `False`.
 
-**A process outside the computation graph.** A black box's step may be arbitrary host Python:
-real hardware (an agent hooked to a camera), a socket, a simulator in another language. `run`
-calls a custom step once per round from its own Python loop and never traces, compiles, batches
-or differentiates it; the step may do I/O, keep any Python object as its carry (no JAX pytree is
-asked of it), and return NumPy arrays or Python numbers, which `run` checks against the port's
-declared type and stores in one dtype: a level port takes one integer level in range (a Python or
-NumPy integer of any width, stored as `int32`) and refuses a float or a vector; a float port takes
-a vector of its width (an integer vector converted to the library's float dtype, and one number
-accepted for width 1); a refusal names the port and its type. `run` stores the carry object a
-step returns as it is (`record_carries=True` keeps a reference per round, not a copy), so a step
-whose carry is recorded returns a new object each round rather than mutating the old one. Where the user's code
-owns the timing instead (a control loop paced by the hardware), the agent's own faces
-(`infer_states`, `act`, `learn`) are called from that loop and `run` is not used. What does not
-work: compiling, batching (`vmap`) or differentiating through the external process, and
-wall-clock scheduling under `run`, whose round is a logical tick (the step blocks the loop for as
-long as it takes).
+**A black box's step is a traced function.** `run` steps every leaf inside one compiled scan
+from the reset, a black box included, so its step is written with `jax.numpy` and `lax` control
+flow: its outputs are JAX arrays of one shape and dtype from round to round, and its carry keeps
+the form its reset call returns, a pytree of arrays. A step that calls host-side code on a value
+it is handed (`np.asarray`, `float()`, a Python branch on a value) is refused naming the step;
+only the reset call of a run without `batch=` is handed concrete values. `run` checks each
+out-port against its declared type and stores it in one dtype: a level port takes one integer
+level in range (an integer of any width, stored as `int32`) and refuses a float or a vector; a
+float port takes a vector of its width (a float keeps its dtype, an integer vector takes the
+default float dtype, and one number is accepted for width 1); a refusal names the port and its
+type. A level out of range inside the scan cannot raise and is recorded in `Trajectory.faults`.
+A black box so written runs under `batch=` with the rest of the System. What `run` does not
+step is a process that cannot be traced: real hardware (an agent hooked to a camera), a socket,
+a simulator in another language. There the user's code owns the loop and calls the agent's own
+faces (`infer_states`, `act`, `learn`) from it, and `run` is not used; `run` has no wall-clock
+scheduling, its round being a logical tick.
 
 **When to declare a black box, and when to open it.** Structure is taken out of the box only where
 it pays.

@@ -14,10 +14,10 @@ mark. It holds no factor, no table and no control or modality kernel.
 Under :func:`~hybrid_aif.composition.runner.run` a black box is stepped by a custom step, the
 step contract of every leaf: ``step(system, key, obs, carry, params) -> (out, carry, params)``,
 ``obs`` holding the in-ports (``None`` on the reset call) and ``out`` every out-port, by the names
-of ``system`` (the view under the coupling's names). The step may be arbitrary host Python (a
-camera, a socket): ``run`` calls it once per round from its Python loop and never traces,
-compiles or batches it, its carry may be any Python object, and the NumPy arrays or Python
-numbers it returns are converted and checked against the port types. :func:`env_step` makes that
+of ``system`` (the view under the coupling's names). The step is a traced function, as every
+step under ``run`` is: its outputs are JAX arrays of one shape and dtype from round to round,
+checked against the port types, its carry keeps the form its reset call returns, and host-side
+code on a traced value is refused naming the step. :func:`env_step` makes that
 step of a positional (pymdp-style) environment. Every face that needs the inside refuses a
 System that is or holds a black box, each naming what to do: ``plan()`` and ``sample()`` as its
 step, ``mirror``, ``with_mirror``, ``joint_planner`` over it, ``as_env``, ``sample_initial`` and

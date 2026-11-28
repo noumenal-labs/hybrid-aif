@@ -3223,7 +3223,9 @@ class System(eqx.Module, metaclass=_SystemMeta):
         conditioning for a switching LG modality (categorical mode parents after the observed state
         factor in ``A_deps``), under either schedule. A modality that observes a mixture-carried
         state factor directly (one whose *transition* switches) raises under ``"runnalls"`` and
-        needs ``"mode_aligned"``; non-LG likelihoods on continuous state factors raise.
+        needs ``"mode_aligned"``. An ``MLPConditional`` likelihood on a continuous state factor is
+        read as a linear-Gaussian modality, linearised at the current belief by its
+        ``propagation``; a tabular likelihood on one raises.
 
         On the amortized path this runs the recognition modules in order
         (:func:`hybrid_aif.inference.amortized.recognize`): the value ``None`` is allowed for a
