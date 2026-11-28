@@ -571,19 +571,15 @@ What the library can do, shipped only. Details: `project-brief.md` (architecture
 - **Observing a variable (v0.20.0)**: `System.observes` names, per modality, the variable it observes, an action node or an emission of the System, and
   `Emission(parents, realise="sample", kernel=None)` replaces `Emit`, with `kernel="identity"` or
   a `Grid` indicator as its static kernel beside the kernels of `params.emission` (`kernel=None`
-  takes its kernel from there and refuses when it is missing). A read of a belief is such a pair: `System.lagged`, `reads.Read`,
-  `read_datum`, the `previous=` and `read_key=` arguments of the faces and
-  `MindCarry.posterior` are gone, and the datum reaches inference like any observation, keyed by
-  the variable: from the caller for a hand `infer_states` and `learn`, from the emissions `replay`
+  takes its kernel from there and refuses when it is missing). A read of a belief is such a pair,
+  and the datum reaches inference like any observation, keyed by the variable: from the caller
+  for a hand `infer_states` and `learn`, from the emissions `replay`
   realises after each tick and records (`Replay.emitted`), and under `run` from the emission the
   source's step realises. A slot the map names is no in-port (`ports`), one datum feeds every
   slot observing a variable, and the description records an `observes` entry on the likelihood and the static kernel on the
   emission. `mirror` drops an emission only its own System observes, so `as_env` is unchanged.
-  Upgrading: a sampled read draws from `fold_in(step key, EMIT_TAG)` rather than the retired
-  `read_key`, so a seeded run that sampled a read draws differently; a read of a categorical
-  factor's probabilities or of a mean or a cell by `mode`, and everything that does not read a
-  belief, is bitwise unchanged (`design/engine-consolidation.md` chunk B;
-  `composing-systems.md`).
+  A sampled read draws from `fold_in(step key, EMIT_TAG)` (`design/engine-consolidation.md`
+  chunk B; `composing-systems.md`).
 - **The splice, its bindings and the joint planner (v0.20.0)**: `couple(components, bindings,
   fixed)` returns a `(System, SystemParams)`: the components spliced and joined by
   `Identify(out_port, in_port)` (an action node or an emission with a modality or a control node)
@@ -606,13 +602,7 @@ What the library can do, shipped only. Details: `project-brief.md` (architecture
   composite whose leaves differ, or that holds `parts`, is run leaf by leaf: `policies`,
   `infer_policies`, `act`, `elapsed` and `replay` refuse it, naming `joint_planner`.
   `subsystem(composite, params, name, inputs=None)` slices or averages a driven node and a
-  partner's node by the variable that drives it; `partner_priors` and `partner_controls` are
-  gone (a view's `inputs` are keyed by the action node, where `partner_priors` was keyed by the
-  control node). Upgrading: a merge composes none of its leaves' habit, precision and
-  durations, accepts leaves that differ and a leaf that declares scoring, and leaves the driven
-  node of a same-step `Link` in its component: pass the merge to `joint_planner(composite,
-  params)` wherever it is planned as one mind (the faces; `run` calls it for a step given to a
-  non-leaf node).
+  partner's node by the variable that drives it, a view's `inputs` keyed by the action node.
   `design/engine-consolidation.md` chunk B; `composing-systems.md`.
 - **`run` over a closed System (v0.20.0)**: `run(system, params, ticks, key, steps, clocks=None,
   tick_order="simultaneous", carries=None, record_carries=False)` steps a **closed System** (a merge
@@ -654,49 +644,11 @@ What the library can do, shipped only. Details: `project-brief.md` (architecture
   component is an emission of that component, and so is observed as the System observes it; a
   modality with parents in two or more components keeps a one-round lag under `"simultaneous"`
   (known limitation: per-use driven nodes are on the roadmap); a control node driven inside the
-  System follows its driver when the mirror is sampled alone. Upgrading: a perceiver of another
-  node's action node sees it as absent (`None`, handled through `present=`) in round 0 under `run`,
-  where the wired form handed it level 0. **One engine**: `run` over a closed System is the only
-  form of `run`, and `couple` takes components and bindings only. Removed, with no alias: the
-  composite form (`run(composite, params, minds, ...)`) and the wired form (`run(wiring, ...)`) of
-  `run`, `couple`'s keywords `minds=`, `processes=` and `wires=` (`links=` earlier in this cycle),
-  `Wire`, and its `fixed=` on a process
-  input, `Wiring`, `MindRecord`, `ProcessRecord`, the composite form's record (`Trajectory` in
-  0.19.0), `hold` and `HoldCarry`, `agent_respond` and `ancestral_respond` (and their successors
-  of this cycle, `agent_step`, `ancestral_step` and the step shape `MindStep`), `particle` and
-  `ParticleCarry`, and `MindCarry.emitted` (a `plan()` step returns its emissions).
-  **Migration guide** (a 0.19.0 form, or its spelling earlier in this cycle, -> the form under
-  `run`; the examples, the survey runner among them, the notebooks and the tests are migrated):
-  - `couple(minds={...}, processes={"w": system.as_env(params)}, wires=[Wire(a, b), ...],
-    fixed={...})` (`links=[Link(a, b), ...]` earlier in this cycle) (`fixed=` on a process input becoming a `Clamp` on the control node) ->
-    `couple({...: (system, params), "w": mirror(system, params, lower=True)}, [Identify(a, b),
-    ...])`, the process input named by an action node becoming that action node's control node
-    (`world.a_move` -> `world.u_a` in `examples/compose_minds.py`);
-  - `run(wiring, ticks=..., key=...)` -> `run(system, params, ticks, key, steps)`;
-  - `run(composite, params, minds, ...)` -> `run(*with_mirror(composite, params), ticks, key,
-    steps)`, the minds keyed `"model.<name>"` and the world `"world"` (`per_component=True` where
-    the composite's components step their own factors, the arena);
-  - `agent_respond(system, params, planner, **kw)` or `agent_step(view, planner, **kw)` ->
-    `plan(planner, **kw)` (`learn=` and `trace=` for what a hand-written step did; `legal`
-    checked on the reset call);
-  - `ancestral_respond(system, params)` or `ancestral_step(view)` -> `sample()` for a world
-    (another key use), or a custom step drawing from `params.policy_prior`;
-  - `hold(system, params, respond, ticks_per_unit=k)` or `hold(step, ticks_per_unit=k)` ->
-    durations in the node's params and `clocks={node: k}` (a count is not resumed through
-    `carries=`);
-  - `particle(cs, cp, steps)` inside a wiring -> the merge as a component of the coupling, each of
-    its leaves stepped by name (`steps={"agent.rover": ..., "agent.mission": ...}`);
-  - a `RespondFn` `respond(key, obs, carry)` or a `MindStep` `step(key, obs, carry, params)` ->
-    `step(system, key, obs, carry, params)`, `obs` `None` on the reset call;
-  - `MindRecord`/`ProcessRecord` and the composite form's record (`Trajectory` in 0.19.0,
-    `CompositeTrajectory` earlier in this cycle; `actions`, `realised`, `observations`, `states`)
-    -> `Trajectory` (`intended`, `emitted`, `received` and `present`, the world's state in
-    `carries` under `record_carries=True`);
-  - an `Identify` or a `Link` (under `merge`) that names the action node of a driven control node
-    is refused in either order of the bindings, naming the driver's action node: a driven node
-    and its driver's action node are one variable, so name the driver's action node itself (a
-    join on it); a chain of same-step `Link`s through a driven node, which `merge` collapsed onto
-    the first driver, is refused the same way.
+  System follows its driver when the mirror is sampled alone. A perceiver of another
+  node's action node sees it as absent (`None`, handled through `present=`) in round 0 under
+  `run`. **One engine**: `run` over a closed System is the only form of `run`, and `couple`
+  takes components and bindings only. The forms of 0.19.0 that this replaced, and what each
+  became, are listed in `design/couple-and-run.md` section 7.1.
   `design/engine-consolidation.md` chunk B; `composing-systems.md`.
 - **Black boxes (v0.20.0)**: `black_box(ins={...}, outs={...})` (`hybrid_aif.composition`)
   declares an external process, an environment or a hand-written world, by its ports and their
@@ -722,10 +674,7 @@ What the library can do, shipped only. Details: `project-brief.md` (architecture
   unscored, outside `structure`, `parameters` and `total`, and `exact` `False`; a System of black
   boxes alone totals its ports' codes (`design/description-length.md` D3, notes of 2026-11-10). The survey world
   (`examples/survey_world.world_system`) is one: its placeholder tables are gone, `world_step` is as
-  it was, and the runs are bitwise. Upgrading: a world declared as a System only to type its ports
-  is `black_box(ins=..., outs=...)`; a positional environment coupled through
-  `GenerativeEnv.wrap(env, system)` as a process of the wired form is `black_box(...)` stepped by
-  `env_step(env, params)`. `composing-systems.md`, "External processes: a black box".
+  it was, and the runs are bitwise. `composing-systems.md`, "External processes: a black box".
 - **Shipped to robots**: the downstream coverage agent (EFE-driven coverage
   at tuned-heuristic parity with the hand-tuned coefficients removed;
   stage-2 learns localization noise online).
