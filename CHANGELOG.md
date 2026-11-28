@@ -1,8 +1,10 @@
 # Changelog
 
 Releases before 0.18.0 predate this repository. Their dates and summaries are
-recorded here; the per-release capability and migration notes are in
-`docs/capabilities.md`.
+recorded here. An entry says what to change when upgrading, where there is
+anything. The longer notes of the releases from 0.9.1 to 0.23.0 are in
+`docs/release-notes.md`, a frozen archive that later releases do not add to. What
+the library can do now is in `docs/capabilities.md`.
 
 | version | date | summary |
 |---|---|---|
