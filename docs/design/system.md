@@ -362,7 +362,7 @@ offending module and import when it fires.
 Chunk 2c's content — the oracle fixtures and seeders, the eval harness,
 the assembled reference agents — lands in `reference/` from the start.
 
-*Amendment 2026-09-21 (tier-split refactor, `../tier-split-audit.md` T8):*
+*Amendment 2026-09-21 (tier-split refactor, decision T8 of its audit):*
 the tier gained a subtree per external target. Shared targets stay at the
 top (`envs/`: the pymdp T-maze, the Mountain Car benchmark); everything
 pinned to R-AIF alone lives in `reference/raif/` — `world.py` (was
@@ -377,6 +377,13 @@ covers any subtree. Engine error strings no longer name reference modules
 `hybrid_aif.reference.envs.mountain_car` on purpose is historical; the
 layering test parses by `ast` regardless. Checkpoints carry no module paths,
 so saved runs resume unchanged under the new launch command.
+
+*Note 2026-11-28:* the audit behind this refactor (`docs/tier-split-audit.md`: a survey of what
+in the engine was still the replication's, and decisions T1 to T10) was removed from the tree,
+its debt being paid. It is in the history at tag `v0.24.0`
+(`git show v0.24.0:docs/tier-split-audit.md`). What each decision became is recorded where it
+landed: T7, T8 and the hoist of `seed_stats` (T10) in the amendment above, T1 to T6 and T9 in
+`amortization.md` ("Tier-split refactor, phase two, as built" and "Phase three, as built").
 
 ## Addendum 2026-08-28: the `system` package
 

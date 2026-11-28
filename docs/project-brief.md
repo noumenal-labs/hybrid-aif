@@ -783,10 +783,10 @@ change of state is written `[flagged 2026-08-19 → landed 2026-09-18]`.
   whether `RSSMCore` is a generic model type to be disentangled from the
   replication or belongs in `reference/` wholesale; whether sampled and
   mean-field filtering are two general shapes; a `reference/raif/` subtree
-  even before a second occupant. **The review ran the same day:
-  `tier-split-audit.md` (a forensic audit, kept beside `de-risk-report.md` and
-  `scoping-review.md` rather than under `design/`), decisions T1–T10 ruled
-  2026-09-20.** Order: the
+  even before a second occupant. **The review ran the same day: a forensic
+  audit with decisions T1–T10, ruled 2026-09-20** (removed from the tree
+  2026-11-28; what each decision became is in `design/system.md`, amendment of
+  2026-09-21, and its note). Order: the
   refactor round (one, reviewed, a minor version), then the filtering
   question with 6.5. The move waited for `crspp_init_100k` to
   reach its 500k gate, since a resume imported `reference.run_mc` by path; it did.

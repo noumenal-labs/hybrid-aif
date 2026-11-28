@@ -955,7 +955,7 @@ phase, seeds 0–2 at −100…−125 through 150k against the oracle's −88 by
 shape is *used for* first, not why it exists. Build order (Alex): this
 change as its own reviewed round, a from-scratch sampled run to 500k
 against `crspp_init_100k`'s early phase, the tier-split refactor
-(`../tier-split-audit.md`) in parallel with the run.
+(as built below; `system.md`, amendment of 2026-09-21) in parallel with the run.
 
 *As built, 2026-09-21.* The sampled rollout is one function with two carries:
 `inference.amortized.predict(..., key=None)` returns the probability tensor
@@ -2468,8 +2468,10 @@ finding is one that has to be found again.
   difference is a consequence of that decision that was never written down
   as a divergence, and it should be.
 
-*Tier-split refactor, phase two, as built (2026-09-21; `../tier-split-audit.md`
-T1–T6).* The engine's `Episode` lost R-AIF's four columns: it carries `obs`,
+*Tier-split refactor, phase two, as built (2026-09-21; decisions T1–T6 of the tier-split
+audit, a record removed from the tree on 2026-11-28 and kept in the history at tag `v0.24.0`,
+as the note under `system.md`'s amendment of 2026-09-21 says).* The engine's `Episode` lost
+R-AIF's four columns: it carries `obs`,
 `action`, `reward`, a **recorded** `cont`, `is_first`, `is_last` and an
 `extras` dict allocated from a per-task `ColumnSpec` schema on the buffers
 (T1); `reference/raif/columns.py` holds their four columns, the pad rules,

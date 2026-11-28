@@ -660,7 +660,8 @@ What the library can do, shipped only. Details: `project-brief.md` (architecture
   every default is the expected rollout. Design: `design/amortization.md`,
   FLAG (1)'s amendment; measured on two seeds at 500k in
   `experiments/raif-mountain-car/pref-rollout-probe-500k.md`.
-- **The tier split, done properly** (`tier-split-audit.md`): everything pinned
+- **The tier split, done properly** (`design/system.md`, amendment of 2026-09-21;
+  `design/amortization.md`, "Tier-split refactor, phase two, as built"): everything pinned
   to the R-AIF replication lives in `reference/raif/` (`world`, `agent`,
   `crspp`, `revise`, `metrics`, `seed`, `run`, `fixtures/`, `columns`), the
   shared benchmark environments stay at `reference/envs/`, and the engine no

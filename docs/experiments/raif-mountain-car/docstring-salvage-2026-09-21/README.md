@@ -1,6 +1,7 @@
 # Docstring salvage, 2026-09-21 — index
 
-The tier-split prose pass (`docs/tier-split-audit.md`, T9) removed the replication
+The tier-split prose pass (decision T9 of the tier-split audit; as built in
+`docs/design/amortization.md`, "Phase three, as built") removed the replication
 narrative from fourteen engine modules' docstrings. It first copied every passage
 here verbatim, arranged by module and symbol. The distillation pass of 2026-09-30
 checked each passage against the records and moved the facts that were recorded
