@@ -2,8 +2,7 @@
 
 What the library can do, shipped only. Details: `project-brief.md` (architecture),
 `design/*` (decisions). What each release changed, and what to change when upgrading to it:
-`../CHANGELOG.md`. The longer notes of the releases from 0.9.1 to 0.23.0 are archived, not
-maintained, in `release-notes.md`.
+`../CHANGELOG.md`.
 
 ## Declare
 

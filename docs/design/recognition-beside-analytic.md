@@ -534,6 +534,9 @@ The mean is taken from the QR's own right-hand side and not from `Bᵀ w`, whose
 order `eps‖B‖‖w‖`) would land in the directions the reading does not inform, where the posterior
 precision is one, when `p < d`.
 
+*Cost.* Measured at 0.20.0, one update over a 6-dimensional state factor: 0.07 ms against 5.8 ms
+in observation space at 1024 readings, and 0.47 ms against 13.2 s at 16384 readings.
+
 *What remains in observation space.* The information gain of a neural modality over a
 Gaussian-carried state factor read in a group with others (`linear_gaussian_readings`,
 `sub_block_readings`, which factor the stacked `H Σ Hᵀ + blockdiag(R_m)`), the cross-modality

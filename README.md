@@ -33,7 +33,6 @@ and the [API reference](https://noumenal-labs.github.io/hybrid-aif/api/) are the
 Status: see `CHANGELOG.md` as well as the supporting docs in `/docs`:
 
 - `capabilities.md` — what the library can do, shipped only
-- `release-notes.md` — the longer notes of releases 0.9.1 to 0.23.0 (frozen archive, not maintained)
 - `composing-systems.md` — the main abstraction, `System`, and its fields, the term tree, merging Systems
 - `description-format.md` — model description, a versioned JSON document of a model
 - `project-brief.md` — design overview

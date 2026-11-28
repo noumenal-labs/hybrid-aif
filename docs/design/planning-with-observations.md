@@ -226,6 +226,16 @@ mode parent is a state factor: its partially selected entropy bounds are not der
 per-component noise, and it is deferred. The environment draws at the true state as before, and
 the description writes and prices the map as it does on a Gaussian-carried factor.
 
+*Note (2026-11-28): where a levelled map is read.* A levelled map, one whose `values` lead with
+one level axis per categorical parent of the modality (an action node counts as one), is read
+wherever a plain map is: in `infer_states`, on the epistemic chain, in the information-gain
+leaves, by the gradient planner (differentiable in the mean), in the environment's draw, and by
+`describe` and `build`. The description length counts every level's grid. A linear-Gaussian
+modality whose mode parents are all action nodes selects its head and noise at the nodes' levels
+on a mixture-carried factor only when its noise is a map; without a map it is read there as a
+switching modality, its modes weighted by the nodes' beliefs (`mixture-filtering.md`, the note
+of the same date).
+
 ## D4 — Per-step availability in planning (SETTLED, Alex 2026-10-15)
 
 `infer_states` takes `present`; planning scores every modality at every step. The planner

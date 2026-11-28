@@ -699,8 +699,8 @@ jax when the flag is unset, and prints one line saying so. `examples/survey_run.
 `--replicas N` (seeds `seed` to `seed + N - 1` by one batched run, one part file each, tagged
 `_s<seed>`; the timing harness run once); `examples/compose_minds.py` runs its 32 stochastic
 coupled episodes by one batched run (`coupled_split_by_tick`, equal to the episodes one by one,
-tested). `run`'s docstring (*Devices*) and `docs/release-notes.md` (v0.22.0) state that on a CPU
-host the speedup needs host devices, with the numbers above.
+tested). `run`'s docstring (*Devices*), with the numbers above, and `docs/composing-systems.md`
+state that on a CPU host the speedup needs host devices.
 
 **4. `rollout` retired.** `src/hybrid_aif/rollout.py` (`rollout`, `_rollout_batched`,
 `random_policy`, `History`, its `Trajectory`) and `tests/test_rollout.py` are deleted; `Env`,

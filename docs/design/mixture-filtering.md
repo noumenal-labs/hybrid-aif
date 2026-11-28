@@ -199,6 +199,21 @@ easier than phase 2 and does not lift family purity.*
   and filtering fidelity at the chosen k. Effort: one build agent for
   the library side; coverage stage 2 rides downstream afterwards.
 
+*Note (2026-11-28): a switching modality on a mode-aligned mixture.* Take a mixture-carried
+factor under `mixture_schedule="mode_aligned"` that has categorical mode parents of its own (the
+state factors its transition switches on), and a switching linear-Gaussian modality that
+observes it. Where the modality reads none of the factor's mode parents (a modality whose mode
+parents are action nodes is the case), those parents receive the evidence message the
+non-switching update sends, per component, with the modality's modes marginalised at their
+belief, and the modality's log evidence is read under the mode belief the tabular stage left. A
+modality over action nodes then gives the same factor, mode and evidence posteriors with or
+without a noise map, when the nodes' beliefs are points.
+Where the modality reads one of the factor's own mode parents, it sends its own switching mode
+message, which does not read the mixture's per-mode banks, so the mode posterior and the log
+evidence are not those of the exact joint. That case is a known gap and is not built; it holds
+for the overlapping parent when the modality reads only some of the factor's mode parents.
+Under `"runnalls"`, and for a factor with no mode parents of its own, neither case arises.
+
 ## Out of scope (phase 2+)
 
 GMM-CAVI (learning-side), MNLR/PG-CAVI (discrete-given-continuous

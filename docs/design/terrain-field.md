@@ -110,6 +110,13 @@ its normaliser, a constant over plans). A target conditional on control nodes al
 normaliser (the durations convention, where a selected level's tightness is a bonus); averaging
 over a state parent's levels drops them. The asymmetry is intended.
 
+*Cost.* A Gaussian or `ConditionalGaussian` target over a modality may give a diagonal standard
+deviation (`chol` with the shape of `loc`). Over a neural or diagonal-noise modality such a
+target is scored through the low-rank predictive, at a cost of the order of the pixel count times
+the state dimension, with no pixel-by-pixel array in the forward or the backward pass. Measured
+on a 2304-pixel camera: about two seconds per warm plan call with four warm starts, against
+twenty minutes on the dense path.
+
 ## What the showcase declares (level 1)
 
 - `x`: position and velocity, a mode-aligned mixture switched by terrain; `v`: the velocity

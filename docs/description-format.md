@@ -533,7 +533,10 @@ reads it, and its action node `a_<f>`; any other pair is refused, naming the pai
 
 - **an inline value**: a number or a nested list of numbers in the variable's shape. A single
   number broadcasts to the declared shape (`"A_cue_concentration": 1.0`). Inline values take the
-  build's default dtype (float32, or float64 when the process enables 64-bit). `-Infinity` is
+  build's default dtype (float32, or float64 when the process enables 64-bit), so under 64-bit
+  mode a 32-bit model described with inline values is rebuilt with those values in float64, a
+  model of mixed precision: write the arrays to the file (`arrays="file"`) or `cast` the built
+  params. `-Infinity` is
   accepted for an impossible entry of a log table, and a table declared `simplex` (section 2.2)
   is written as probabilities, `0` for an impossible entry;
 - **a ref**, `{"ref": "<file>#<key>"}`: the array stored under `<key>` in the arrays file, with its

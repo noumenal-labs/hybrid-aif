@@ -263,7 +263,10 @@ observes its action node; the length of a per-level `durations` entry. A box in
 `params.control` sizes a continuous node as before. The node is refused only when nothing
 reads or sizes it, in the sentence that lists these ways. The option node of a mind wrapped in `hold` (step-durations.md T9) is the case: the fast tier reads it only
 through a target, a modality or a duration. The sugar form (`controlled=`) keeps its refusal,
-having no other declaration to size an unread node.
+having no other declaration to size an unread node. A node nothing reads or sizes is refused
+where the params meet the System (`initial_priors` and the faces), not at construction, since a
+`durations` entry in the params may be what sizes it; `describe` and `build` round-trip a node
+no transition reads.
 
 *The planner for the LQ demo (Alex, 2026-10-08):* a gradient planner joins the registry: it descends
 `score_policies` in the float plan with projection onto the box, the mode of `q(π) ∝ exp(−G)` over
