@@ -734,3 +734,24 @@ def test_ambiguity_under_learnable_likelihood_is_mean_table_entropy():
     # and the expected entropy is strictly below it (their gap is I(o; θ | s) ≥ 0)
     exp_ent = float(np.asarray(q.probs) @ np.asarray(cd.expected_entropy()))
     assert exp_ent < manual
+
+
+def test_a_none_observation_teaches_its_modality_nothing():
+    """``learn`` reads a ``None`` observation as an absent modality, as ``infer_states`` does:
+    the modality's counts stay as they were, and the other modalities learn as they would."""
+    from tests.test_loop_invariance import _learnable_tmaze
+
+    (system, params), _ = _learnable_tmaze()
+    seen = {name: jnp.asarray(0) for name in system.modality_names}
+    beliefs, _ = system.infer_states(params, seen, system.initial_priors(params))
+    counts = np.asarray(params.likelihood["cue"].concentration)
+    taught = system.learn(params, seen, beliefs)
+    assert not np.array_equal(np.asarray(taught.likelihood["cue"].concentration), counts)
+    skipped = system.learn(params, {**seen, "cue": None}, beliefs)
+    assert np.array_equal(np.asarray(skipped.likelihood["cue"].concentration), counts)
+    absent, _ = system.infer_states(params, {**seen, "cue": None}, system.initial_priors(params))
+    flagged, _ = system.infer_states(
+        params, seen, system.initial_priors(params), present={"cue": False}
+    )
+    for name in absent:
+        assert np.array_equal(np.asarray(absent[name].probs), np.asarray(flagged[name].probs))

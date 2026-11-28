@@ -466,6 +466,23 @@ def test_env_step_is_the_wrapped_environment_bitwise_on_the_same_keys():
         assert int(out["world.see"]) == int(seen["see"]) and int(state[0]) == int(held["x"])
 
 
+def test_env_step_leaves_an_out_port_without_a_value_where_the_reset_has_no_observation():
+    """A positional environment's reset returns ``None`` for an observation that reads the
+    action; the step leaves that out-port out of what the reset call returns, and returns it
+    from the first step on."""
+    from tests.test_action_node_modalities import maze_with_cue_by_node
+
+    system, params = maze_with_cue_by_node()
+    env, env_params = system.as_env(params)
+    box, _ = black_box(ins={"act": (LEVEL, 3)}, outs={"reward": (LEVEL, 3), "cue": (LEVEL, 2)})
+    step = env_step(env.inner, system.to_positional("params", env_params))
+    out, state, _ = step(box, KEY, None, None, None)
+    assert set(out) == {"reward"}
+    (node,) = box._table.control_names
+    out, _, _ = step(box, KEY, {node: jnp.asarray(0)}, state, None)
+    assert set(out) == {"reward", "cue"}
+
+
 def test_env_step_runs_a_continuous_environment_through_float_ports():
     car = MountainCar()
     controller = black_box(ins={"x": (FLOAT, 2)}, outs={"force": (FLOAT, 1)})
@@ -714,6 +731,99 @@ def test_env_step_refuses_a_level_out_of_range_and_an_uncontrolled_factor():
     uncontrolled = env_step(env, env_params, actions={"a_loc": 1})
     with pytest.raises(ValueError, match="factor 1, which the environment's transitions take no"):
         run(system, params, 1, KEY, {"brain": say(1), "world": uncontrolled})
+
+
+def test_env_step_refuses_an_action_position_no_in_port_fills():
+    """Every position of a level action that takes an action needs an in-port: the step picks no
+    level for one. A position the environment's params show takes no action needs none, and
+    where the params do not show the levels every position needs one."""
+    from hybrid_aif.envs.base import Env
+    from hybrid_aif.reference.envs.tmaze import tmaze
+
+    env, env_params = tmaze()  # location takes five action levels, context none
+    outs = {"loc": (LEVEL, 5), "r": (LEVEL, 3), "c": (LEVEL, 3)}
+    bare = couple({"world": black_box(outs=outs)}, [])
+    with pytest.raises(ValueError, match="no in-port sits at position 0 .* takes 5 action levels"):
+        run(*bare, 1, KEY, {"world": env_step(env, env_params)})
+
+    class Opaque(Env):
+        """The T-maze behind params that do not show its tables."""
+
+        @property
+        def num_states(self):
+            return env.num_states
+
+        def reset(self, key, params, state=None):
+            return env.reset(key, params["held"], state)
+
+        def step(self, key, state, action, params):
+            return env.step(key, state, action, params["held"])
+
+    hidden = env_step(Opaque(), {"held": env_params})
+    with pytest.raises(ValueError, match="position 0 .* params do not show, so nothing would"):
+        run(*bare, 1, KEY, {"world": hidden})
+    brain = black_box(outs={"a": (LEVEL, 5)})
+
+    def say(system, key, obs, carry, params):
+        return {names_of(system)["a"]: 1}, carry, params
+
+    world = black_box(ins={"a_loc": (LEVEL, 5)}, outs=outs)
+    driven = couple({"brain": brain, "world": world}, [Identify("brain.a", "world.a_loc")])
+    with pytest.raises(ValueError, match="position 1 .* params do not show, so nothing would"):
+        run(*driven, 1, KEY, {"brain": say, "world": hidden})
+    #  the same coupling over the environment's own params, which show position 1 takes no action
+    run(*driven, 1, KEY, {"brain": say, "world": env_step(env, env_params)})
+
+
+def test_env_step_reads_the_levels_of_an_action_node_under_a_control_table():
+    """A process over control nodes takes one level per action node, not per state factor: a
+    factor ``x`` reads both nodes (two and three levels) and ``y`` reads neither. The node no
+    in-port fills is refused by its own levels, and a level is checked against its node's."""
+    from hybrid_aif.composition.black_box import _action_axes
+
+    system = System(
+        A_deps=((0,), (1,)),
+        B_deps=((0, 2, 3), (1,), (), ()),
+        controls=(2, 3),
+        action_names=("a", "b"),
+        state_names=("x", "y"),
+        control_names=("u_a", "u_b"),
+        modality_names=("see_x", "see_y"),
+        policy_len=1,
+    )
+    moves = np.zeros((2, 2, 2, 3))
+    for s, a, b in np.ndindex(2, 2, 3):
+        moves[(s + a + b) % 2, s, a, b] = 1.0
+    see = ConditionalCategorical(log_table=jnp.log(jnp.eye(2) * 0.98 + 0.01), parent_ndims=1)
+    params = SystemParams(
+        likelihood={"see_x": see, "see_y": see},
+        transition={
+            "x": ConditionalCategorical(
+                log_table=jnp.log(jnp.asarray(moves) + 1e-12), parent_ndims=3
+            ),
+            "y": ConditionalCategorical(log_table=jnp.log(jnp.eye(2) + 1e-12), parent_ndims=1),
+        },
+        initial_state_prior={
+            "x": Categorical(logits=jnp.zeros(2)),
+            "y": Categorical(logits=jnp.zeros(2)),
+        },
+    )
+    env, env_params = system.as_env(params)
+    positional = system.to_positional("params", env_params)
+    assert _action_axes(env.inner, positional, 2) == [2, 3]
+    step = env_step(env.inner, positional)
+    outs = {"see_x": (LEVEL, 2), "see_y": (LEVEL, 2)}
+    one, _ = black_box(ins={"p_a": (LEVEL, 2)}, outs=outs)
+    _, state, _ = step(one, KEY, None, None, None)
+    (node,) = one._table.control_names
+    with pytest.raises(ValueError, match="no in-port sits at position 1 .* takes 3 action levels"):
+        step(one, KEY, {node: jnp.asarray(1)}, state, None)
+    both, _ = black_box(ins={"p_a": (LEVEL, 2), "p_b": (LEVEL, 3)}, outs=outs)
+    first, second = both._table.control_names
+    seen, _, _ = step(both, KEY, {first: jnp.asarray(1), second: jnp.asarray(2)}, state, None)
+    assert set(seen) == {"see_x", "see_y"}
+    with pytest.raises(ValueError, match="holds level 2, and factor 0 .* takes 2 action levels"):
+        step(both, KEY, {first: jnp.asarray(2), second: jnp.asarray(0)}, state, None)
 
 
 def test_numpy_integer_sizes_and_a_box_reading_its_own_output():

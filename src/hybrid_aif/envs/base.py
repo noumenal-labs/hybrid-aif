@@ -24,7 +24,7 @@ import equinox as eqx
 import jax.numpy as jnp
 from jax import Array
 
-Obs = tuple[Array, ...]
+Obs = tuple[Array | None, ...]
 State = tuple[Array, ...]
 
 
@@ -46,16 +46,18 @@ class Env(eqx.Module):
     def num_states(self) -> int:
         """Number of state factors."""
 
-    def null_action(self) -> Any:
-        """The no-op action, with the structure and shape every action this env takes.
+    def action_template(self) -> Any:
+        """The form of an action: a value with the structure, shape and dtype of every action
+        this env takes. Its entries carry no meaning, and it is not an action to take.
 
-        Default: the level-index action, ``(num_states,)`` int32 zeros.
+        Default: the level-index form, ``(num_states,)`` int32 zeros.
         """
         return jnp.zeros((self.num_states,), jnp.int32)
 
     @abc.abstractmethod
     def reset(self, key: Array, params: Any) -> tuple[Obs, State]:
-        """Sample an initial state and an observation of it."""
+        """Sample an initial state and an observation of it. An observation that depends on the
+        action has none at reset, no action having been taken: its entry is ``None``."""
 
     @abc.abstractmethod
     def step(self, key: Array, state: State, action: Array, params: Any) -> tuple[Obs, State]:

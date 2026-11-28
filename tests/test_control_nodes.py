@@ -272,7 +272,7 @@ def test_positional_actions_have_one_column_per_node():
     back = s.from_positional("actions", positional)
     assert list(back) == ["a_help", "a_mode"]
     env, ep = s.as_env(p)
-    assert set(env.null_action()) == {"a_help", "a_mode"}
+    assert set(env.action_template()) == {"a_help", "a_mode"}
 
 
 def test_update_empirical_prior_reads_each_nodes_column():
@@ -584,7 +584,7 @@ def test_a_wrapped_outside_env_steps_a_native_node_in_its_first_readers_column()
     wrapped_s = GenerativeEnv.wrap(outside, sugar)
     wrapped_n = GenerativeEnv.wrap(outside, native)
     _, state = wrapped_s.reset(key, env_params)
-    assert set(wrapped_n.null_action()) == {"u"}
+    assert set(wrapped_n.action_template()) == {"u"}
     for level in range(3):
         o_s, s_s = wrapped_s.step(key, state, {"a_a": jnp.asarray(level)}, env_params)
         o_n, s_n = wrapped_n.step(key, state, {"u": jnp.asarray(level)}, env_params)

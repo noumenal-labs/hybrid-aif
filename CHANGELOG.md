@@ -6,6 +6,23 @@ anything. The longer notes of the releases from 0.9.1 to 0.23.0 are in
 `docs/release-notes.md`, a frozen archive that later releases do not add to. What
 the library can do now is in `docs/capabilities.md`.
 
+## 0.24.0 (2026-11-28)
+
+No level of a control node stands for an action that was not taken.
+
+- `Env.null_action()` is renamed `action_template()`; it gives an action's form and its
+  entries carry no meaning.
+- `env.reset` and `System.sample_initial` return `None` for an observation that reads an
+  action node, where they drew one at level 0. `infer_states` and `learn` read `None` as an
+  absent modality; `System.compiled()` keeps the first tick in the later ticks' program.
+- `env_step` refuses an action position that no in-port fills, where it set level 0.
+
+Upgrading: rename `null_action` (calls and overrides). In a loop you jit yourself over a
+model with such an observation, pass an array of its form and `present={modality: flag}`
+every tick. Give a black box an in-port for every action position that takes an action.
+
+## Earlier releases
+
 | version | date | summary |
 |---|---|---|
 | 0.23.1 | 2026-11-28 | `run` with `plan()` works again on a model with a modality over an action node (refused since 0.22.0); under `run` such a modality is absent in the first round, where it was drawn at level 0 |

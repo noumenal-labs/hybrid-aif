@@ -68,6 +68,11 @@ class MountainCar(Env):
     def action_dim(self) -> int:
         return 1
 
+    def action_template(self) -> Array:
+        """The form of an action: a float vector of width :attr:`action_dim`, in the default
+        float dtype. The entries carry no meaning."""
+        return jnp.zeros((self.action_dim,), float)
+
     # ------------------------------------------------------------------- dynamics
 
     def physics_step(self, x: Array, action: Array) -> Array:

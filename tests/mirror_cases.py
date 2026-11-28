@@ -147,7 +147,8 @@ def action_for(env, t: int) -> dict:
 def record(env, env_params, states=None, ticks: int = TICKS) -> dict[str, np.ndarray]:
     """Reset and step ``env`` for ``ticks`` rounds under :func:`action_for`; every observation,
     state and realised action as one array per name per tick (``obs/<name>`` and so on, stacked
-    over time)."""
+    over time). An observation the reset has none of (``None``: it reads an action node) is
+    stacked over the steps alone."""
     keys = jax.random.split(KEY, ticks + 1)
     obs, state = env.reset(keys[0], env_params)
     seq = {"obs": [obs], "state": [state], "action": []}
@@ -161,5 +162,6 @@ def record(env, env_params, states=None, ticks: int = TICKS) -> dict[str, np.nda
     out = {}
     for kind, steps in seq.items():
         for name in steps[0]:
-            out[f"{kind}/{name}"] = np.stack([np.asarray(s[name]) for s in steps])
+            series = [np.asarray(s[name]) for s in steps if s[name] is not None]
+            out[f"{kind}/{name}"] = np.stack(series)
     return out

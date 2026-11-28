@@ -38,7 +38,7 @@ import jax.numpy as jnp
 import numpy as np
 from jax import Array
 
-from hybrid_aif.controls import FLOAT, LEVEL
+from hybrid_aif.controls import FLOAT, LEVEL, ControlTable
 from hybrid_aif.dtypes import as_floats
 from hybrid_aif.envs.base import Env
 from hybrid_aif.envs.generative import GenerativeEnv
@@ -146,16 +146,30 @@ def _short(name: str) -> str:
     return name.rpartition(keyed.NAMESPACE_SEPARATOR)[2]
 
 
-def _action_axes(params: Any, factors: int) -> list[int] | None:
-    """The action levels each factor's transition takes, read off a tabular environment's own
-    params (``params.transition``, one table per factor, the action axis last), or ``None`` where
-    the params do not show them."""
+def _action_axes(env: Env, params: Any, width: int) -> list[int | None]:
+    """The action levels each position of a level action takes, ``None`` where the environment's
+    own params do not show them. Under the per-factor convention a position is a state factor,
+    its levels the last axis of the factor's table (``params.transition``, one table per
+    factor). Under a :class:`~hybrid_aif.controls.ControlTable` a position is an action node,
+    its levels the axis at which the first transition table reading its control node holds it."""
+    unknown: list[int | None] = [None] * width
     tables = getattr(params, "transition", None)
-    if not isinstance(tables, tuple | list) or len(tables) != factors:
-        return None
-    shapes = [np.shape(t) for t in tables]
-    if not all(len(shape) >= 2 for shape in shapes):
-        return None
+    if not isinstance(tables, tuple | list):
+        return unknown
+    shapes = [np.shape(t) if hasattr(t, "shape") else () for t in tables]
+    table = getattr(env, "B_control_deps", None)
+    if isinstance(table, ControlTable):
+        if len(table.readers) != width:
+            return unknown
+        axes = list(unknown)
+        for k, readers in enumerate(table.readers):
+            if readers and readers[0][0] < len(shapes):
+                factor, position = readers[0]
+                if len(shapes[factor]) > 1 + position:
+                    axes[k] = int(shapes[factor][1 + position])
+        return axes
+    if len(shapes) != width or not all(len(shape) >= 2 for shape in shapes):
+        return unknown
     return [int(shape[-1]) for shape in shapes]
 
 
@@ -164,14 +178,16 @@ def env_step(env: Env, params: Any = None, *, actions: Mapping[str, int] | None 
 
     ``env`` speaks the positional convention (:mod:`hybrid_aif.envs.base`): ``reset(key,
     params) -> (obs, state)`` and ``step(key, state, action, params) -> (obs, state)``, the
-    observations a tuple in modality order and the action ``env.null_action()``'s shape.
+    observations a tuple in modality order and the action of ``env.action_template()``'s form.
     The black box the step runs declares one out-port per observation, in that order, each of the
     observation's type; its in-ports fill the action. Level in-ports make a level action (an
     integer vector, one level per state factor): each in-port is one level at its position,
     ``actions`` mapping an in-port's name to its state factor (by default in-port ``k`` at state
-    factor ``k``), the other state factors at ``null_action``'s level. Float in-ports make a
+    factor ``k``). Every position needs an in-port, except one the environment's own params
+    show takes no action (one level on its action axis), which is at that level; a position
+    left without one is refused, since nothing would choose its level. Float in-ports make a
     continuous action: their vectors concatenated in declaration order (in the widest of their
-    float dtypes) are the whole vector, of ``null_action``'s size. In-ports of both kinds are
+    float dtypes) are the whole vector, of ``action_template``'s size. In-ports of both kinds are
     refused. Where the environment's own params show its transitions (a tabular process:
     ``params.transition``, one table per state factor, the action axis last), a level outside a
     state factor's action axis and an in-port mapped onto a state factor that takes no action are
@@ -180,10 +196,11 @@ def env_step(env: Env, params: Any = None, *, actions: Mapping[str, int] | None 
 
     The reset call (``obs is None``) is ``env.reset(key, params)``, or ``env.reset(key, params,
     state)`` when ``run(carries=...)`` seeds the carry with a positional state; every other call
-    is ``env.step(key, carry, action, params)``. The carry is the positional state, the params
-    come back as given. The keys are ``run``'s, untouched, so the step's draws are the
-    environment's own under the same key. A ``GenerativeEnv`` (keyed) is refused, naming its
-    ``inner``.
+    is ``env.step(key, carry, action, params)``. An observation the reset returns as ``None``
+    (one that reads the action) leaves its out-port without a value in round 0. The carry is the
+    positional state, the params come back as given. The keys are ``run``'s, untouched, so the
+    step's draws are the environment's own under the same key. A ``GenerativeEnv`` (keyed) is
+    refused, naming its ``inner``.
     """
     if isinstance(env, GenerativeEnv):
         raise TypeError(
@@ -211,7 +228,7 @@ def env_step(env: Env, params: Any = None, *, actions: Mapping[str, int] | None 
         return ins, outs
 
     def action_of(system: System, ins: list[str], obs: Mapping[str, Array | None]) -> Array:
-        null = jnp.asarray(env.null_action())
+        template = jnp.asarray(env.action_template())
         kinds = {dict(system.black_box)[u][0] for u in ins}
         if len(kinds) > 1:
             raise ValueError(
@@ -228,37 +245,37 @@ def env_step(env: Env, params: Any = None, *, actions: Mapping[str, int] | None 
             )
         if kinds == {FLOAT}:
             vector = jnp.concatenate([jnp.ravel(v) for v in as_floats(*(obs[u] for u in ins))])
-            if vector.size != null.size:
+            if vector.size != template.size:
                 raise ValueError(
                     f"env_step: the in-ports {[_short(u) for u in ins]} make a vector of width "
                     f"{vector.shape[0]}, and the environment's action has shape "
-                    f"{tuple(null.shape)}; declare in-ports whose widths sum to the action's"
+                    f"{tuple(template.shape)}; declare in-ports whose widths sum to the action's"
                 )
             return vector
-        action = null
-        axes = _action_axes(params, null.shape[0])
+        action = jnp.zeros_like(template)
+        axes = _action_axes(env, params, template.shape[0])
         for k, u in enumerate(ins):
             at = positions.get(_short(u), k)
-            if not 0 <= at < null.shape[0]:
+            if not 0 <= at < template.shape[0]:
                 raise ValueError(
                     f"env_step: in-port {_short(u)!r} sits at factor {at}, and the environment's "
-                    f"action has {null.shape[0]} position(s); pass actions={{port: factor}}"
+                    f"action has {template.shape[0]} position(s); pass actions={{port: factor}}"
                 )
             level = jnp.asarray(obs[u], jnp.int32)  # traced inside run's compiled rounds
-            if axes is not None and axes[at] < 2:
+            if axes[at] is not None and axes[at] < 2:
                 raise ValueError(
                     f"env_step: in-port {_short(u)!r} sits at factor {at}, which the "
                     "environment's transitions take no action on (one level on its action axis); "
                     "map it onto a controlled factor with actions={port: factor}"
                 )
             concrete = not isinstance(level, jax.core.Tracer)
-            if concrete and axes is not None and not 0 <= int(level) < axes[at]:
+            if concrete and axes[at] is not None and not 0 <= int(level) < axes[at]:
                 raise ValueError(
                     f"env_step: in-port {_short(u)!r} holds level {int(level)}, and factor {at} "
                     f"of the environment takes {axes[at]} action levels; drive it within "
                     f"[0, {axes[at]})"
                 )
-            if not concrete and axes is not None:
+            if not concrete and axes[at] is not None:
                 # inside run's compiled rounds the level is traced: checked as the round runs
                 level = eqx.error_if(
                     level,
@@ -267,7 +284,26 @@ def env_step(env: Env, params: Any = None, *, actions: Mapping[str, int] | None 
                     f"and factor {at} of the environment takes {axes[at]} action levels; drive "
                     f"it within [0, {axes[at]})",
                 )
-            action = action.at[at].set(level.astype(null.dtype))
+            action = action.at[at].set(level.astype(template.dtype))
+        filled = {positions.get(_short(u), k) for k, u in enumerate(ins)}
+        #  a position with one level has that level; any other is a choice, which a variable makes
+        unfilled = [
+            at
+            for at in range(template.shape[0])
+            if at not in filled and (axes[at] is None or axes[at] > 1)
+        ]
+        if unfilled:
+            at = unfilled[0]
+            levels = (
+                "whose number of action levels the environment's params do not show"
+                if axes[at] is None
+                else f"which takes {axes[at]} action levels"
+            )
+            raise ValueError(
+                f"env_step: no in-port sits at position {at} of the environment's action, "
+                f"{levels}, so nothing would choose its level; declare an in-port for it "
+                "(actions={port: position} places it) and drive that from a variable"
+            )
         return action
 
     def step(system, key, obs, carry, params_view):
@@ -292,6 +328,9 @@ def env_step(env: Env, params: Any = None, *, actions: Mapping[str, int] | None 
                 f"black box declares {len(outs)} out-port(s) {[_short(e) for e in outs]}; "
                 "declare one out-port per observation, in the environment's order"
             )
-        return dict(zip(outs, observed, strict=True)), state, params_view
+        #  an observation the reset has none of (one that reads the action) leaves its out-port
+        #  without a value until the first step
+        emitted = {e: v for e, v in zip(outs, observed, strict=True) if v is not None}
+        return emitted, state, params_view
 
     return step

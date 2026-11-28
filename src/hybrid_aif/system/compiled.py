@@ -135,6 +135,25 @@ def _flag(x: Any) -> Any:
     return jnp.asarray(x, jnp.bool_)
 
 
+def _blank(decl: Any, name: str, parents: tuple = ()) -> Array:
+    """Zeros of the form of the observation a modality with the likelihood ``decl`` takes: an
+    integer level, or a float vector in the dtype a draw from the declaration has, the widest of
+    its own float leaves and those of ``parents`` (the beliefs over the continuous state
+    factors it reads, a draw being made at their values)."""
+    from hybrid_aif.controls import LEVEL
+    from hybrid_aif.system.core import _observation_type
+
+    kind, size = _observation_type(decl, f"params.likelihood[{name!r}]")
+    if kind == LEVEL:
+        return jnp.zeros((), jnp.result_type(int))
+    floats = [
+        leaf.dtype
+        for leaf in jax.tree_util.tree_leaves((decl, parents))
+        if hasattr(leaf, "dtype") and jnp.issubdtype(leaf.dtype, jnp.floating)
+    ]
+    return jnp.zeros((size,), jnp.result_type(*floats) if floats else jnp.result_type(float))
+
+
 def _key(x: Any) -> Any:
     """A PRNG key as raw ``uint32`` key data, whichever form it came in."""
     if x is None:
@@ -417,6 +436,40 @@ class CompiledSystem:
         validation._check_observations(names.modalities, params, raw, face)
         return _values(observations)
 
+    def _unacted(self, params, observations, present, priors, face: str):
+        """``(observations, present)`` in the structure every tick has, for the modalities that
+        read an action node. An environment's reset has no observation for such a modality
+        (``None``, no action having been taken) and every step has one, so here its ``None``
+        becomes zeros of the observation's form and its flag is passed every tick, false where
+        the observation was ``None``: the first tick then shares the later ticks' program."""
+        system = self.system
+        n = len(system.B_deps)
+        reads = [m for m, deps in enumerate(system.A_deps) if max(deps, default=-1) >= n]
+        if not reads or not isinstance(observations, Mapping):
+            return observations, present
+        if present is not None and not isinstance(present, Mapping):
+            return observations, present
+        inner = system._params_in(params, face)
+        names = system._names(inner)
+        observations, flags = dict(observations), dict(present or {})
+        for m in reads:
+            variable = names.variable_of(names.modalities[m])
+            if variable not in observations:
+                continue
+            given = observations[variable] is not None
+            if not given:
+                if flags.get(variable, False) is not False:
+                    #  the face's own refusal of a flag on an observation that has no value
+                    return observations, present
+                parents = tuple(
+                    priors[names.factors[g]]
+                    for g in system.A_deps[m]
+                    if g < n and not isinstance(priors.get(names.factors[g]), Categorical)
+                )
+                observations[variable] = _blank(inner.likelihood[m], names.modalities[m], parents)
+            flags[variable] = jnp.asarray(flags.get(variable, True), jnp.bool_) & given
+        return observations, flags
+
     # ------------------------------------------------------------------------------ faces
 
     def infer_states(
@@ -432,8 +485,17 @@ class CompiledSystem:
     ):
         """:meth:`System.infer_states`, compiled: ``(beliefs, detail)``."""
         self.system._refuse_black_box("infer_states")
-        observations = self._observations(params, observations, "infer_states")
         priors = _complete_priors(self.system, params, priors, "infer_states")
+        observations, present = self._unacted(params, observations, present, priors, "infer_states")
+        if isinstance(present, Mapping) and isinstance(observations, Mapping):
+            #  a None observation is absent as it is: its False flag stays this side of the
+            #  boundary, where every flag becomes an array
+            present = {
+                v: flag
+                for v, flag in present.items()
+                if not (flag is False and v in observations and observations[v] is None)
+            }
+        observations = self._observations(params, observations, "infer_states")
         return self._call(
             "infer_states",
             _tree(_strong, params),

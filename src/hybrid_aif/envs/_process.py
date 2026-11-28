@@ -68,10 +68,17 @@ def _reject_param_distribution(decl, slot: str, index: int) -> None:
         )
 
 
-def _null_levels(control_deps, num_states: int) -> Array:
-    """Level zeros: one per action node under a control table, else one per factor."""
+def _level_template(control_deps, num_states: int) -> Array:
+    """The form of a level action: int32 zeros, one per action node under a control table, else
+    one per factor."""
     width = len(control_deps.controls) if isinstance(control_deps, ControlTable) else num_states
     return jnp.zeros((width,), jnp.int32)
+
+
+def _reads_action(deps: tuple[int, ...], num_states: int) -> bool:
+    """Whether a modality with the parents ``deps`` reads an action column (an index past the
+    state factors)."""
+    return any(g >= num_states for g in deps)
 
 
 def _draw(key: Array, probs: Array) -> Array:
@@ -93,15 +100,17 @@ class DiscreteProcess(Env):
     #   factor's own action on its one axis)
     sensed: tuple[int, ...] = eqx.field(static=True, default=())
     #   the action columns a modality observes: ``A_deps`` index ``num_states + i`` reads the
-    #   action's column ``sensed[i]`` (the realised action of the step; level 0 at reset)
+    #   action's column ``sensed[i]`` (the realised action of the step; at reset no action has
+    #   been taken, and such a modality has no observation)
 
     @property
     def num_states(self) -> int:
         return len(self.B_deps)
 
-    def null_action(self) -> Array:
-        """The no-op action: level zeros, one per action node under a control table."""
-        return _null_levels(self.B_control_deps, self.num_states)
+    def action_template(self) -> Array:
+        """The form of an action: int32 zeros, one per action node under a control table, else
+        one per state factor. The entries carry no meaning."""
+        return _level_template(self.B_control_deps, self.num_states)
 
     def _with_action(self, state: State, action: Array) -> State:
         """``state`` followed by the observed action columns."""
@@ -121,7 +130,8 @@ class DiscreteProcess(Env):
         marginals. ``state`` overrides the draw with a known point start — one
         int32 scalar per factor — so the agent's initial prior (the *belief*
         ``D``) and the process's true starting point can differ; observations
-        are still sampled from the given state.
+        are still sampled from the given state. No action precedes the reset, so a modality
+        that reads an action column has no observation, and its entry is ``None``.
         """
         d_deps = self.D_deps if self.D_deps is not None else ((),) * self.num_states
         if state is None:
@@ -131,12 +141,11 @@ class DiscreteProcess(Env):
                 probs = d[(slice(None), *(drawn[g] for g in deps))] if deps else d
                 drawn.append(_draw(k, probs))
             state = tuple(drawn)
-            null = self.null_action()
-            return self._observe(keys[0], self._with_action(state, null), params), state
+            return self._observe(keys[0], state, params, acted=False), state
         if len(state) != self.num_states:
             raise ValueError(f"state override has {len(state)} factors, env has {self.num_states}")
         state = tuple(jnp.asarray(s, jnp.int32) for s in state)
-        return self._observe(key, self._with_action(state, self.null_action()), params), state
+        return self._observe(key, state, params, acted=False), state
 
     def step(
         self,
@@ -175,10 +184,15 @@ class DiscreteProcess(Env):
         )
         return self._observe(k_obs, self._with_action(state_next, action), params), state_next
 
-    def _observe(self, key: Array, state: State, params: Any) -> Obs:
+    def _observe(self, key: Array, state: State, params: Any, acted: bool = True) -> Obs:
+        """One draw per modality from ``state``, which the observed action columns follow. With
+        ``acted`` false no action has been taken: ``state`` is the state factors alone, and the
+        entry of a modality that reads an action column is ``None``."""
         keys = jax.random.split(key, self.num_modalities)
         return tuple(
-            _draw(k, a[(..., *[state[g] for g in deps])])
+            None
+            if not acted and _reads_action(deps, self.num_states)
+            else _draw(k, a[(..., *[state[g] for g in deps])])
             for k, a, deps in zip(list(keys), params.likelihood, self.A_deps, strict=True)
         )
 
@@ -234,9 +248,10 @@ class HybridProcess(Env):
             *(jnp.asarray(node_entry(action, k, self.controls), jnp.int32) for k in self.sensed),
         )
 
-    def null_action(self) -> Array:
-        """The no-op action: level zeros, the flat float zeros under ``controls`` (in the
-        default float dtype), or a mixed space's entries of each (level 0, the zero vector)."""
+    def action_template(self) -> Array:
+        """The form of an action: an int32 vector of levels, the flat float vector under
+        ``controls`` (in the default float dtype), or a mixed space's entry per node (an int32
+        level or a float vector). The entries, all zeros, carry no meaning."""
         if self.controls is not None:
             return jnp.zeros((self.controls.action_dim,), float)
         if self.kinds and any(k != LEVEL for k in self.kinds):
@@ -246,7 +261,7 @@ class HybridProcess(Env):
                     for k, n in zip(self.kinds, self.sizes, strict=True)
                 )
             )
-        return _null_levels(self.B_control_deps, self.num_states)
+        return _level_template(self.B_control_deps, self.num_states)
 
     @property
     def num_modalities(self) -> int:
@@ -268,7 +283,8 @@ class HybridProcess(Env):
         ``state`` overrides the draw with a known point start (int32 scalar per
         categorical factor, float vector per continuous factor), so the agent's
         prior ``D`` and the true start can differ; observations are still
-        sampled from the given state.
+        sampled from the given state. No action precedes the reset, so a modality that reads
+        an action column has no observation, and its entry is ``None``.
         """
         for f, d in enumerate(params.initial_state_prior):
             _reject_param_distribution(d, "initial_state_prior factor", f)
@@ -282,16 +298,14 @@ class HybridProcess(Env):
                 else:
                     drawn.append(d.sample(k))
             state = tuple(drawn)
-            null = self.null_action()
-            return self._observe(keys[0], self._with_action(state, null), params), state
+            return self._observe(keys[0], state, params, acted=False), state
         if len(state) != self.num_states:
             raise ValueError(f"state override has {len(state)} factors, env has {self.num_states}")
         state = tuple(
             jnp.asarray(s, jnp.int32) if isinstance(d, Categorical) else jnp.asarray(s)
             for s, d in zip(state, params.initial_state_prior, strict=True)
         )
-        observed = self._with_action(state, self.null_action())
-        return self._observe(key, observed, params), state
+        return self._observe(key, state, params, acted=False), state
 
     def step(
         self,
@@ -386,13 +400,19 @@ class HybridProcess(Env):
         observed = self._with_action(tuple(next_state), action)
         return self._observe(k_obs, observed, params), tuple(next_state)
 
-    def _observe(self, key: Array, state: State, params: Any) -> Obs:
+    def _observe(self, key: Array, state: State, params: Any, acted: bool = True) -> Obs:
+        """One draw per modality from ``state``, which the observed action columns follow. With
+        ``acted`` false no action has been taken: ``state`` is the state factors alone, and the
+        entry of a modality that reads an action column is ``None``."""
         keys = jax.random.split(key, self.num_modalities)
-        obs: list[Array] = []
+        obs: list[Array | None] = []
         for m, (k, A_m, deps) in enumerate(
             zip(list(keys), params.likelihood, self.A_deps, strict=True)
         ):
             _reject_param_distribution(A_m, "likelihood modality", m)
+            if not acted and _reads_action(deps, self.num_states):
+                obs.append(None)
+                continue
             if isinstance(A_m, ConditionalCategorical):
                 obs.append(A_m.condition_on(tuple(state[g] for g in deps)).sample(k))
             elif isinstance(A_m, MLPConditional):

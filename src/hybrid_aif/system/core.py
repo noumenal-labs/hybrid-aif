@@ -2953,17 +2953,24 @@ class System(eqx.Module, metaclass=_SystemMeta):
     ) -> tuple[dict[str, Array], dict[str, Array]]:
         """Draw an initial state (or take ``state``, one point per state factor) and the emissions
         of it: ``(emitted, state)``, both keyed by name. The forward process's reset, over the
-        emissions in place of modalities, each emission realised by its declared rule; a control
-        node an emission reads is at level 0 (the zero vector when continuous)."""
+        emissions in place of modalities, each emission realised by its declared rule. No control
+        node has a value before the first round, so an emission that reads one has none either:
+        its entry is ``None``."""
         self._refuse_black_box("sample_initial")
         env, ep = self._forward_env(params)
         emitted, state = env.reset(key, ep, state)
         space = self._space(self._params_in(params, "sample_initial"))
-        null = {
+        #  zeros of each control node's form, for ``emit`` to realise the emissions that read none
+        form = {
             u: jnp.zeros((), jnp.int32) if space.kinds[k] == LEVEL else jnp.zeros(space.sizes[k])
             for k, u in enumerate(self._table.control_names)
         }
-        return {**emitted, **self._unsampled(key, params, state, null)}, state
+        parents = {n: set(e.parents) for n, e in self.emissions}
+        rest = {
+            n: None if parents[n] & set(form) else v
+            for n, v in self._unsampled(key, params, state, form).items()
+        }
+        return {**emitted, **rest}, state
 
     def sample_step(
         self,
@@ -3196,11 +3203,14 @@ class System(eqx.Module, metaclass=_SystemMeta):
         ``present`` says which modalities are observed this tick, a flag per modality keyed by
         name: a modality it leaves out is present, ``None`` means all are, and an unknown key
         raises. An absent modality is not clamped: its value is ignored and its state factors keep
-        what the other modalities leave them; all absent is a predict-only tick. A traced flag
-        computes the update and selects against it (its ``detail`` entries report the
-        hypothetical update, ``log_evidence`` zeroed); a Python ``False`` skips it statically. On
-        the amortized path the modalities the recognition modules read are present or absent
-        together: static flags splitting them raise, traced ones reduce with ``all`` (absent).
+        what the other modalities leave them; all absent is a predict-only tick. A modality whose
+        observation is ``None`` is absent (an environment's reset returns ``None`` for a modality
+        that reads an action node, no action having been taken); a flag for it other than
+        ``False`` is refused, except on the amortized path. A traced flag computes the update and
+        selects against it (its ``detail`` entries report the hypothetical update,
+        ``log_evidence`` zeroed); a Python ``False`` skips it statically. On the amortized path
+        the modalities the recognition modules read are present or absent together: static flags
+        splitting them raise, traced ones reduce with ``all`` (absent).
 
         ``detail.unsupported`` flags each categorical state factor none of whose levels explains
         this tick's tabular evidence, as :func:`hybrid_aif.inference.discrete.unsupported` defines

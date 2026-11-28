@@ -391,6 +391,71 @@ def test_incomplete_priors_share_the_pushed_structure():
     assert compiled.trace_counts["infer_states"] == 1
 
 
+def test_the_resets_none_shares_the_later_ticks_program_in_a_mixed_precision_model():
+    """A modality that reads an action node has no observation at the reset. The compiled step
+    gives it zeros in the dtype the environment's later draws have, here float64 from a float32
+    likelihood read at a float64 state, so three ticks from the reset trace each face once; the
+    absent reading's log-evidence is zero, a traced flag's, and the beliefs are the eager ones."""
+    from tests.test_action_node_modalities import scalar_model
+
+    with jax.enable_x64(True):
+        system, params = scalar_model()
+        params = params.cast(jnp.float64).cast(jnp.float32, where=lambda p: p.likelihood["y"])
+        env, env_params = system.as_env(params)
+        compiled = system.compiled()
+        key = jax.random.PRNGKey(0)
+        obs, state = env.reset(key, env_params)
+        assert obs["y"] is None
+        priors = system.initial_priors(params)
+        eager, _ = system.infer_states(params, obs, priors)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", RetraceWarning)
+            for tick in range(3):
+                key, ka, ke = jax.random.split(key, 3)
+                beliefs, _ = compiled.infer_states(params, obs, priors)
+                if tick == 0:
+                    for a, b in zip(
+                        jax.tree_util.tree_leaves(beliefs),
+                        jax.tree_util.tree_leaves(eager),
+                        strict=True,
+                    ):
+                        np.testing.assert_array_equal(np.asarray(a), np.asarray(b))
+                action, _, _ = compiled.act(ka, params, beliefs)
+                priors = compiled.update_empirical_prior(params, beliefs, action)
+                obs, state = env.step(ke, state, action, env_params)
+                assert obs["y"].dtype == jnp.float64
+        assert compiled.trace_counts["infer_states"] == 1
+        first, _ = env.reset(jax.random.PRNGKey(0), env_params)
+        _, detail = system.compiled().infer_states(
+            params, first, system.initial_priors(params), detail=True
+        )
+        assert float(detail.log_evidence["y"]) == 0.0
+
+
+def test_a_none_observation_flagged_absent_is_the_eager_call_compiled():
+    """``present={m: False}`` beside a ``None`` observation, on a modality that reads no action
+    node: the compiled face takes it as the eager face does, and a flag that is not ``False``
+    is refused by both."""
+    from tests.test_action_node_modalities import maze_with_cue_by_state
+
+    system, params = maze_with_cue_by_state()
+    env, env_params = system.as_env(params)
+    seen, _ = env.reset(jax.random.PRNGKey(0), env_params)
+    assert all(value is not None for value in seen.values())
+    obs = {**seen, "cue": None}
+    priors = system.initial_priors(params)
+    eager, _ = system.infer_states(params, obs, priors, present={"cue": False})
+    compiled = system.compiled()
+    got, _ = compiled.infer_states(params, obs, priors, present={"cue": False})
+    for name in eager:
+        np.testing.assert_allclose(
+            np.asarray(got[name].probs), np.asarray(eager[name].probs), rtol=1e-6, atol=1e-7
+        )
+    for face in (system, compiled):
+        with pytest.raises(ValueError, match=r"observations\['cue'\] is None"):
+            face.infer_states(params, obs, priors, present={"cue": True})
+
+
 def test_a_retrace_through_a_second_compiled_object_is_still_named():
     system, params, obs, _ = _tmaze_obs()
     first, second = system.compiled(), system.compiled()

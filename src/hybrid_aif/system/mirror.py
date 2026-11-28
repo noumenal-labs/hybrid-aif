@@ -42,8 +42,9 @@ What is kept, dropped and refused:
 Key use of the world sampled forward (``as_env`` and the System's own sampling steps), by the
 forward process of :mod:`hybrid_aif.envs._process`. ``reset(key)``: ``keys = split(key, F + 1)``;
 state factor ``f`` draws with ``keys[1 + f]`` in factor order, a conditional prior reading its
-parents' draws; emission ``e`` draws with ``split(keys[0], E)[e]``, from the drawn state and the
-null level of every control node an emission reads. ``step(key, state, action)``: when
+parents' draws; emission ``e`` draws with ``split(keys[0], E)[e]``, from the drawn state; an
+emission that reads a control node has no value, no action having been taken, and is ``None``
+(the key it would draw with is not used). ``step(key, state, action)``: when
 ``params.actuator`` is not empty the env face first draws action node ``k`` with
 ``split(fold_in(key, ACTUATOR_TAG), A)[k]``; then ``k_obs, k_state = split(key)``, state factor
 ``f`` draws with ``split(k_state, F)[f]`` (a state factor outside ``states=`` keeps its value,

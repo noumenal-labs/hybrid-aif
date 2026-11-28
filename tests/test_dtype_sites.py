@@ -452,9 +452,9 @@ def test_a_built_kernel_takes_its_stored_dtype_and_a_duration_the_default():
 # ------------------------------------------------------------------- processes and draws
 
 
-def test_a_positional_process_keeps_its_tables_dtype_and_its_null_action_is_default():
+def test_a_positional_process_keeps_its_tables_dtype_and_its_action_template_is_default():
     """``envs.generative.make`` keeps float64 tables float64 (they were cast to float32), and
-    a continuous process's null action, with nothing to read a dtype from, is in the default
+    a continuous process's action template, with nothing to read a dtype from, is in the default
     float dtype."""
     from hybrid_aif.envs.generative import make
 
@@ -471,9 +471,9 @@ def test_a_positional_process_keeps_its_tables_dtype_and_its_null_action_is_defa
 
         system, params = small_lg()
         env, _ = system.as_env(params)
-        assert env.inner.null_action().dtype == F64
+        assert env.inner.action_template().dtype == F64
     with jax.enable_x64(False):
-        assert env.inner.null_action().dtype == F32
+        assert env.inner.action_template().dtype == F32
 
 
 def test_a_gaussian_draws_in_the_wider_of_its_mean_and_factor_dtypes():
@@ -760,17 +760,17 @@ def test_a_nonlinear_process_draws_its_noise_in_its_innovations_dtype(dtype):
         np.testing.assert_allclose(np.asarray(nxt["x"]), np.asarray(want), rtol=tol, atol=tol)
 
 
-def test_the_null_action_of_a_mixed_control_space_is_in_the_default_float_dtype():
-    """A process over a discrete and a continuous control node: its null action is level 0 and
-    a zero vector in the default float dtype (float64 under 64-bit mode, float32 without)."""
+def test_the_action_template_of_a_mixed_control_space_is_in_the_default_float_dtype():
+    """A process over a discrete and a continuous control node: its action template is an int32
+    level and a vector in the default float dtype (float64 under 64-bit mode, float32 without)."""
     from tests.test_mixed_planner import toy
 
     for x64, want in ((True, F64), (False, F32)):
         with jax.enable_x64(x64):
             system, params = toy()
             env, _ = system.as_env(params)
-            level, value = env.inner.null_action().entries
-            assert level.dtype == jnp.int32 and int(level) == 0
+            level, value = env.inner.action_template().entries
+            assert level.dtype == jnp.int32 and level.shape == ()
             assert value.dtype == want and value.shape == (1,)
 
 

@@ -19,6 +19,7 @@ from hybrid_aif import Categorical, ConditionalDirichlet, MixtureGaussian
 from hybrid_aif.dtypes import table_dtype
 from hybrid_aif.objectives.hybrid import pad_mixture
 from hybrid_aif.reference.raif.world import tiny_rssm
+from hybrid_aif.system.compiled import _blank
 from tests.test_action_node_modalities import payoff_model_by_node, scalar_model
 from tests.test_closed_loop import small_lg
 from tests.test_conditional_targets import C_ASK
@@ -63,9 +64,15 @@ def run_loop(
 ):
     """Twenty ticks of ``infer_states`` → ``act`` → ``update_empirical_prior`` (and ``learn``
     from the second tick when ``learnable``), from ``initial_priors``. Returns the trace counts,
-    the first and second ticks' priors, and the parameters in and out of the first ``learn``."""
+    the first and second ticks' priors, and the parameters in and out of the first ``learn``.
+
+    A modality that reads an action node has no observation at the reset (``None``). The loop
+    gives it zeros of its form and its flag every tick, false on the first, so that the first
+    tick has the later ticks' structure."""
     count = Counter()
-    infer = count("infer_states", lambda s, p, o, pr: s.infer_states(p, o, pr)[0])
+    infer = count(
+        "infer_states", lambda s, p, o, pr, flags: s.infer_states(p, o, pr, present=flags)[0]
+    )
     push = count("update_empirical_prior", lambda s, p, b, a: s.update_empirical_prior(p, b, a))
     choose = count(
         "act", lambda s, k, p, b, pk: s.act(k, p, b, plan_key=pk, selection="stochastic")[0]
@@ -77,6 +84,12 @@ def run_loop(
         env, env_params = system.as_env(params)
         step = count("env.step", lambda e, k, st, a, ep: e.step(k, st, a, ep))
         obs, state = env.reset(k0, env_params)
+        unread = [m for m, datum in obs.items() if datum is None]
+        blanks = {
+            m: _blank(system.to_positional("params", params).likelihood[i], m)
+            for i, m in enumerate(system.modality_names)
+            if m in unread
+        }
     priors = system.initial_priors(params)
     if clamp:  # a clamped node's prior is the one-hot in the dtype of the model's tables
         dtype = table_dtype(params)
@@ -104,7 +117,11 @@ def run_loop(
                 for m in system.names.modalities
             }
             action = {n: jnp.zeros((1,)) for n in system.names.actions}
-        beliefs = infer(system, params, obs, priors)
+        flags = None
+        if act and unread:
+            flags = {m: jnp.asarray(obs[m] is not None) for m in unread}
+            obs = {**obs, **{m: blanks[m] for m in unread if obs[m] is None}}
+        beliefs = infer(system, params, obs, priors, flags)
         if act:
             ka, ke, key = jax.random.split(key, 3)
             action = choose(system, ka, params, beliefs, ka if plan_key else None)

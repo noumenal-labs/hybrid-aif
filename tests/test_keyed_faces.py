@@ -315,7 +315,8 @@ def test_two_continuous_controls_keep_their_blocks_and_refuse_swapped_ones():
         assert np.array_equal(nxt[name], r)
     with pytest.raises(ValueError, match=r"step: actions\['a_z'\]"):
         env.step(KEY, state, swapped, ep)
-    assert set(env.null_action()) == {"a_z", "a_a"} and env.null_action()["a_a"].shape == (2,)
+    template = env.action_template()
+    assert set(template) == {"a_z", "a_a"} and template["a_a"].shape == (2,)
 
     T = 3
     trace = {"a_z": jnp.full((T, 1), 0.1), "a_a": jnp.full((T, 2), -0.2)}
@@ -705,7 +706,7 @@ def test_an_int_action_from_an_outside_env_cannot_become_a_continuous_nodes_valu
     )
     counted = GenerativeEnv.wrap(_Counter(), system, params)
     with pytest.raises(ValueError, match=r"got dtype int32; this System's controls \['a_x'\]"):
-        counted.null_action()
+        counted.action_template()
     with pytest.raises(ValueError, match="got dtype int32"):
         system.from_positional("actions", jnp.zeros((1,), jnp.int32), params)
 
@@ -772,9 +773,9 @@ def test_a_wrong_count_of_declared_names_raises():
 
 
 class _FloatCounter(_Counter):
-    """A positional env whose no-op action is a float: wrong for an int-level System."""
+    """A positional env whose action is a float: wrong for an int-level System."""
 
-    def null_action(self):
+    def action_template(self):
         return jnp.zeros((1,), jnp.float32)
 
 
@@ -793,7 +794,7 @@ def test_an_outside_envs_float_action_on_an_int_system_is_refused_before_any_ste
     with pytest.raises(
         ValueError, match=r"actions \['a_count'\] are not integer \(positional dtype float32\)"
     ):
-        env.null_action()
+        env.action_template()
     with pytest.raises(ValueError, match=r"actions \['a_count'\] are not integer"):
         system.from_positional("actions", jnp.zeros((1,), jnp.float32))
 
@@ -868,6 +869,6 @@ def test_wrapping_a_continuous_system_without_its_params_points_at_params():
     )
     env = GenerativeEnv.wrap(_FloatCounter(), system)
     with pytest.raises(ValueError, match=r"pass params= — to the converter, or to GenerativeEnv"):
-        env.null_action()
+        env.action_template()
     with pytest.raises(ValueError, match="pass params="):
         env.step(KEY, {"x": jnp.zeros(1)}, {"a_x": jnp.zeros(1)}, 1.0)

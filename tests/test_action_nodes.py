@@ -158,13 +158,13 @@ def test_every_action_face_keys_by_action_node_and_refuses_the_control_node():
     with pytest.raises(ValueError, match=f"learn: actions {refusal}"):
         system.learn(params, obs, posterior, prev_beliefs=beliefs, action=by_control)
     env, ep = system.as_env(params)
-    assert set(env.null_action()) == {"a_location"}
+    assert set(env.action_template()) == {"a_location"}
     _, state = env.reset(KEY, ep)
     with pytest.raises(ValueError, match=f"step: actions {refusal}"):
         env.step(KEY, state, by_control, ep)
     outside = DiscreteProcess(A_deps=system.A_deps, B_deps=system._B)
     wrapped = GenerativeEnv.wrap(outside, system)
-    assert set(wrapped.null_action()) == {"a_location"}
+    assert set(wrapped.action_template()) == {"a_location"}
     with pytest.raises(ValueError, match=f"step: actions {refusal}"):
         wrapped.step(KEY, state, by_control, system.to_positional("params", ep))
     from tests.test_batched_run import uniform_step

@@ -77,6 +77,18 @@ gives each observed action node a uniform entry, and under `run` the reset of a 
 observing it is handed as absent in round 0. No level of the node stands for "no action". The
 reset of a hand-written loop (`env.reset`, `System.sample_initial`) still draws such an
 emission at level 0, which is open.*
+*2026-11-28, later the same day (Alex): the hand-written reset follows. `env.reset` and
+`System.sample_initial` return `None` for a modality (an emission) that reads an action node (a
+control node), keyed and positional; `infer_states` and `learn` read a `None` observation as an
+absent modality, and `infer_states` refuses a `present=` flag other than `False` for it; and
+`env_step` leaves the out-port of such an observation without a value at the reset. The spelling
+of absence a compiled loop uses stays `present=`, with an array every tick: `System.compiled()`
+turns the reset's `None` into that (`recompilation.md`, R1). `null_action()` is renamed
+`action_template()`: it states the form of an action (structure, shape, dtype), and its entries
+carry no meaning. `env_step` no longer puts level 0 at a position of a level action that no
+in-port fills: it refuses one, unless the environment's params show the position takes no
+action. With that the library chooses level 0 nowhere: the zeros that remain are the one level
+of a state factor that takes no action, in the per-factor action of an outside environment.*
 
 **S4 — The epistemic chain and the closed loop.** A selecting channel is a conditioner of the
 epistemic chain under `planning_belief="posterior"`, its head and noise taken at the step's

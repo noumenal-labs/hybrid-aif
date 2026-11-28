@@ -638,9 +638,8 @@ class _Sample:
         nodes = set(system._table.control_names)
         if obs is None:
             emitted, state = system.sample_initial(key, params, state=carry)
-            #  no control node has a value before the first round, so nor has an emission of one
-            unread = {name for name, emit in system.emissions if nodes & set(emit.parents)}
-            return {e: v for e, v in emitted.items() if e not in unread}, state, params
+            #  an emission that reads a control node has no value before the first round
+            return {e: v for e, v in emitted.items() if v is not None}, state, params
         unset = [k for k, v in obs.items() if k in nodes and isinstance(v, Maybe)]
         if unset:
             raise ValueError(
@@ -1123,7 +1122,8 @@ def _level_of(value, size: int | None = None, dtype=None) -> "int | Array | None
 
 
 def _null(kind_size: tuple[str, int], dtype=float) -> Array:
-    """The value of no action: level 0 (int32), or a float vector of zeros in ``dtype``."""
+    """Zeros of a variable's form, held where the variable has no value: an int32 level, or a
+    float vector in ``dtype``."""
     kind, size = kind_size
     if kind == LEVEL:
         return jnp.zeros((), jnp.int32)

@@ -249,7 +249,12 @@ actions keyed as above, over the System's mirror run forward by a positional pro
 tables, or the hybrid declarations); `env_params` keys its containers by name. The env is
 the actuator: an action node with a kernel in `params.actuator` has the action it is
 given realised as a draw from that kernel, and the world moves on the realised
-action; `env.step_actuated(...)` returns it beside the observations and states.
+action; `env.step_actuated(...)` returns it beside the observations and states. No action
+precedes `env.reset`, so a modality that reads an action node has no observation there: its
+entry is `None`, which `infer_states` and `learn` read as an absent modality (in a compiled
+loop, see "Compiling an agent loop" in `capabilities.md`).
+`env.action_template()` gives the form of an action (its keys, shapes and dtypes); its entries
+carry no meaning.
 `GenerativeEnv.wrap(env, system)` adopts an outside positional (pymdp-style)
 environment the same way, its own params passing through untouched.
 For an amortized model's filter states, `system.beliefs_from_states(params,
@@ -1129,8 +1134,9 @@ step keeps; the reset call, the timing rules, the keys and the `Trajectory` (`re
 `emitted`, `start`, `carries`) are those of any leaf. `env_step(env, params=None, *, actions=None)`
 is that step for a positional (pymdp-style) environment: one out-port per observation in the
 environment's order, level in-ports filling a level action at their factors (`actions` maps an
-in-port to its factor, in-port `k` at factor `k` by default), float in-ports concatenated into the
-continuous action; on the same keys it steps the environment as `GenerativeEnv.wrap` does, without
+in-port to its factor, in-port `k` at factor `k` by default; every position needs an in-port
+unless the environment's params show it takes no action, the step choosing no level itself), float
+in-ports concatenated into the continuous action; on the same keys it steps the environment as `GenerativeEnv.wrap` does, without
 a modelling System to name it.
 
 Refused, each with a sentence that says what to do, because each needs what lies between the

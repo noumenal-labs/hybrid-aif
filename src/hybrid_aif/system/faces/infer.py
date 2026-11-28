@@ -357,6 +357,18 @@ def infer_states(
     observations_in = keyed.observations_in(names, observations, "infer_states")
     validation._check_observations(names.modalities, params, observations_in, "infer_states")
     flags = None if present is None else keyed.present_in(names, present, "infer_states")
+    flagged = [
+        v
+        for v, flag in (present or {}).items()
+        if flag is not False and observations.get(v) is None
+    ]
+    #  on the amortized path None is also the datum of a modality no module reads, flagged or not
+    if flagged and not system._is_amortized(system._p(params)):
+        raise ValueError(
+            f"infer_states: observations[{flagged[0]!r}] is None, which is an absent modality, "
+            f"and present[{flagged[0]!r}] is given as other than False; pass an array of the "
+            "observation's form with the flag, or leave the flag out"
+        )
     beliefs, info = system._infer_states(
         params,
         observations_in,
@@ -872,15 +884,10 @@ def _infer_states_expected(
 def _absent_unsupplied(
     system, observations: tuple, present: tuple[bool | Array, ...] | None
 ) -> tuple[bool | Array, ...] | None:
-    """``present`` (one flag per modality, or ``None`` for all) with every modality that observes
-    a variable the System generates (an emission or an action node) and was given no datum
-    flagged absent: its slot is not clamped and learns nothing that tick."""
-    generated = set(system.action_names or ()) | set(system._emission_names)
-    unsupplied = [
-        m
-        for m, variable in enumerate(system._modality_variables)
-        if variable in generated and observations[m] is None
-    ]
+    """``present`` (one flag per modality, or ``None`` for all) with every modality that was
+    given no datum (``None``, or a generated variable's key left out) flagged absent: its slot
+    is not clamped and learns nothing that tick."""
+    unsupplied = [m for m, datum in enumerate(observations) if datum is None]
     if not unsupplied:
         return present
     flags = list(system._present(present, len(observations)) or [True] * len(observations))

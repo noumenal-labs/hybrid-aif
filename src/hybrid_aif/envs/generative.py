@@ -165,11 +165,12 @@ class GenerativeEnv(Env):
     def num_modalities(self) -> int:
         return self.inner.num_modalities
 
-    def null_action(self) -> dict[str, Array]:
-        """The process's no-op action, keyed by action node (levels or blocks)."""
+    def action_template(self) -> dict[str, Array]:
+        """The form of the process's action, keyed by action node (a level or a block each). The
+        entries carry no meaning."""
         if self.factor_actions:
-            return keyed.factor_actions_out(self.names, self.inner.null_action())
-        return keyed.actions_out(self.names, self.inner.null_action())
+            return keyed.factor_actions_out(self.names, self.inner.action_template())
+        return keyed.actions_out(self.names, self.inner.action_template())
 
     def _params(self, params: Any) -> Any:
         """Keyed :class:`GenerativeEnvParams` as the positional view the process reads; tuple
@@ -188,7 +189,10 @@ class GenerativeEnv(Env):
     def reset(
         self, key: Array, params: Any, state: Mapping[str, Array] | None = None
     ) -> tuple[KeyedObs, KeyedState]:
-        """Sample (or, with ``state``, set) an initial state and an observation of it."""
+        """Sample (or, with ``state``, set) an initial state and an observation of it. No action
+        precedes the reset, so a modality that reads an action node has no observation: its entry
+        is ``None``, which :meth:`System.infer_states <hybrid_aif.system.System.infer_states>`
+        reads as an absent modality."""
         if state is None:
             obs, drawn = self.inner.reset(key, self._params(params))
         else:

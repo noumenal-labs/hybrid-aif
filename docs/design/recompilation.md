@@ -31,6 +31,13 @@ JAX's `jax_explain_cache_misses` names the changed argument under `jax.jit`, but
 
 **R1 — Tick-0 structure is fixed where it is produced.** Parameters and initial priors hold strong
 dtypes; an initial mixture is padded to the component count the first push produces.
+*2026-11-28 (Alex): one tick-0 structure is not fixed where it is produced. An environment's reset
+returns `None` for a modality that reads an action node, no action having been taken
+(`action-node-modalities.md`, S3), and every step returns an array. `System.compiled()` fixes the
+structure at its boundary: the `None` becomes zeros of the observation's form and the modality's
+`present` flag is passed every tick, false for the `None`. A loop that wraps the faces itself
+passes the array and the flag every tick; passing the reset's `None` as it comes compiles
+`infer_states` twice. The R2 loop does the former for its two such models.*
 
 **R2 — A loop-invariance test.** Twenty ticks on each representative model under a counting
 `eqx.filter_jit`, asserting one trace per face and the same pytree structure, shapes, dtypes and

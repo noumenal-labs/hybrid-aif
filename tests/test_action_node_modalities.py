@@ -34,6 +34,7 @@ from hybrid_aif.controls import ControlStep
 from hybrid_aif.dtypes import table_dtype
 from hybrid_aif.objectives import total
 from hybrid_aif.planning.enumerate import evaluate_policies
+from hybrid_aif.system.mirror import mirror
 from tests.test_conditional_targets import (
     ASK,
     C_ASK,
@@ -488,6 +489,64 @@ def test_an_absent_reading_selects_nothing_so_its_nodes_prior_need_not_be_a_poin
     mean, _ = _kalman(PRIOR_MEAN, PRIOR_SD**2, 0.55, LEVEL_SD[1])
     np.testing.assert_allclose(np.asarray(taken(jnp.asarray(True))), [mean], rtol=1e-5)
     np.testing.assert_allclose(np.asarray(taken(jnp.asarray(False))), [PRIOR_MEAN], rtol=1e-6)
+
+
+@pytest.mark.parametrize("model, reading", [("maze", "cue"), ("scalar", "y")])
+def test_a_reset_has_no_observation_for_a_modality_that_reads_an_action_node(model, reading):
+    """No action precedes the reset, so the modality that reads the action node comes back
+    ``None`` from ``env.reset`` (keyed and positional, drawn and under a given state) and from
+    ``sample_initial`` of the mirror, whatever the levels of the node; the first step gives it
+    a value. ``infer_states`` reads the ``None`` as an absent modality."""
+    system, params = maze_with_cue_by_node() if model == "maze" else scalar_model()
+    env, eparams = system.as_env(params)
+    seen, state = env.reset(KEY, eparams)
+    assert seen[reading] is None
+    assert all(value is not None for name, value in seen.items() if name != reading)
+    again, _ = env.reset(KEY, eparams, state)
+    assert again[reading] is None
+    at = list(seen).index(reading)
+    positional, _ = env.inner.reset(KEY, system.to_positional("params", eparams))
+    assert positional[at] is None and len(positional) == len(seen)
+    node = system.action_names[-1]
+    stepped, _ = env.step(KEY, state, {node: jnp.asarray(1)}, eparams)
+    assert stepped[reading] is not None
+    world, wparams = mirror(system, params)
+    emitted, _ = world.sample_initial(KEY, wparams)
+    assert emitted[reading] is None
+    assert all(value is not None for name, value in emitted.items() if name != reading)
+    #  the first tick of a hand-written loop: the reset's observations as they come
+    priors = system.initial_priors(params)
+    posterior, _ = system.infer_states(params, seen, priors)
+    filler = jnp.asarray(1) if model == "maze" else jnp.asarray([0.55])
+    flagged, _ = system.infer_states(
+        params, {**seen, reading: filler}, priors, present={reading: False}
+    )
+    with pytest.raises(ValueError, match=rf"observations\['{reading}'\] is None"):
+        system.infer_states(params, seen, priors, present={reading: True})
+    #  the compiled step fills the None and flags it, in the structure of every later tick
+    compiled = system.compiled()
+    stated, _ = compiled.infer_states(params, seen, priors)
+    done = Categorical.from_probs(jax.nn.one_hot(1, 3, dtype=table_dtype(params)))
+    compiled.infer_states(params, {**seen, reading: filler}, {**priors, node: done})
+    assert compiled.trace_counts["infer_states"] == 1
+    for name in posterior:
+        for a, b, c in zip(
+            jax.tree_util.tree_leaves(posterior[name]),
+            jax.tree_util.tree_leaves(flagged[name]),
+            jax.tree_util.tree_leaves(stated[name]),
+            strict=True,
+        ):
+            assert np.array_equal(np.asarray(a), np.asarray(b)), name
+            assert np.array_equal(np.asarray(a), np.asarray(c)), name
+    #  the node stays uniform, and what only the reading informs stays at its prior
+    assert np.ptp(np.asarray(posterior[node].logits)) == 0.0
+    if model == "maze":
+        np.testing.assert_allclose(
+            np.asarray(posterior["context"].probs), np.asarray(priors["context"].probs), rtol=1e-6
+        )
+    else:
+        assert np.array_equal(np.asarray(posterior["x"].loc), np.asarray(priors["x"].loc))
+        assert np.array_equal(np.asarray(posterior["x"].cov), np.asarray(priors["x"].cov))
 
 
 @pytest.mark.parametrize("tick_order", ["simultaneous", "sequential"])

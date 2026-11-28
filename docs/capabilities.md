@@ -296,17 +296,23 @@ maintained, in `release-notes.md`.
   Python numbers in `lr`, `decay` and `alpha` become arrays (a Python `lr` of `0.0` and `decay`
   of `1.0` stay static); `legal` masks become bool arrays and a mask the eager faces refuse is
   refused before the boundary with the same sentence; `priors=None` becomes `initial_priors`
-  completed with the control-node and action-node entries the push returns; typed PRNG keys
-  become raw key data. A wrong-shaped observation is refused with a sentence. A second trace of
-  a face emits a `hybrid_aif.debug.RetraceWarning` naming what changed (`hybrid_aif.debug.watch`
+  completed with the control-node and action-node entries the push returns; an observation
+  that is `None` for a modality that reads an action node (what an environment's reset returns
+  for it) becomes zeros of its form with its `present` flag false, the flag passed every tick
+  as an array (so that modality's entry of `detail.log_evidence` is zero on the absent tick,
+  where the eager face gives `None`);
+  typed PRNG keys become raw key data. A wrong-shaped observation is refused with a sentence.
+  A second trace of a face emits a `hybrid_aif.debug.RetraceWarning` naming what changed (`hybrid_aif.debug.watch`
   does the same for any `eqx.filter_jit` function). Called eagerly, a face re-traces and
   dispatches operation by operation on every call (a mixed-planner call that takes 40 ms
   compiled takes about 4 s), and an eager face called more than ten times on one System warns
   once. The hand-wrapped way: the faces are eager and pure, so the tick (`infer_states`, `act`,
   `update_empirical_prior`, and `learn` where a slot learns) is
   wrapped once per model shape in `eqx.filter_jit` or `jax.jit`, with the System passed as an
-  argument and only values changing between ticks, and each face then traces once. Every field
-  of `System` is static (`planner`, `policy_len`, `gamma`, ...), so a different value is a
+  argument and only values changing between ticks, and each face then traces once (where a
+  modality reads an action node, pass an array of its form and `present={modality: flag}` every
+  tick, the flag false on the first: the reset's `None` passed as it comes is one more
+  compile). Every field of `System` is static (`planner`, `policy_len`, `gamma`, ...), so a different value is a
   different compile; the traced way to vary the policy precision is
   `SystemParams.precision`, a scalar array that `infer_policies` and `act` read in place of
   `System.gamma` when present, so annealing it recompiles nothing. Schedules (`lr`, `decay`,
