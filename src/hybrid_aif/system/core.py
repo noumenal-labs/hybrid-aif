@@ -863,10 +863,11 @@ class System(eqx.Module, metaclass=_SystemMeta):
     #: node or a categorical state factor; stored as ``(key, parents)`` pairs sorted by key. The
     #: target under a key is a ``ConditionalCategorical`` (child axis first, then one axis per
     #: parent in this order) or a ``ConditionalGaussian`` (``loc`` ``(*levels, d)``, ``chol``
-    #: ``(*levels, d, d)``; control parents only). At each step of a plan the target is resolved
-    #: under its parents, a clamped control node's level selecting its own distribution and a
-    #: state parent averaging mean-field, then scored as an unconditional target is. Design:
-    #: step-durations.md T5.
+    #: ``(*levels, d, d)``; control parents, and on a modality's target also categorical state
+    #: parents under ``decomposition="utility_infogain"``). At each step of a plan the target is
+    #: resolved under its parents, a clamped control node's level selecting its own distribution
+    #: and a state parent averaging mean-field, then scored as an unconditional target is.
+    #: Design: step-durations.md T5; terrain-field.md for a Gaussian target's state parents.
     C_deps: tuple[tuple[str, tuple[str, ...]], ...] = eqx.field(static=True, default=())
     #: The grid of each continuous state factor that a tabular state factor reads as a parent,
     #: **by name**: ``{"x": Grid(...)}`` at construction, stored as ``(state factor, Grid)`` pairs

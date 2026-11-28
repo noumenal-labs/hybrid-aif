@@ -30,6 +30,31 @@ What the library can do, shipped only. Details: `project-brief.md` (architecture
   `policy_prior` (E), hierarchical conditional initial priors (`D_deps`) and
   **conditional terminal priors (`H_deps`)** — intended-state priors per
   arXiv:2312.07547, the hierarchy's target-emission mechanism (v0.5).
+- **Per-step targets conditional on a control node or a state** (`design/step-durations.md` T5):
+  a `state_targets` or `obs_targets` entry may be a `ConditionalCategorical` or a
+  `ConditionalGaussian` whose parents `System(C_deps={"lane": ("u_option",)})` names by the
+  targeted node, each a discrete control node or a categorical state factor. At each step of a
+  plan the target is resolved under its parents (a control node's level selects its own
+  distribution, a state parent averages under its belief) and scored as an unconditional target
+  is; a fixed cost per option stays the control node's own `Categorical` target. A Gaussian
+  target takes control parents, and on a modality also categorical state parents under
+  `decomposition="utility_infogain"`: the average over the parents' predictive beliefs of the
+  expected log-density under each level's Gaussian, each level taken relative to its own peak
+  (`design/terrain-field.md`); the risk form of that target and a Gaussian state target with a
+  state parent are refused. A Gaussian observation target may carry a diagonal standard
+  deviation (`chol` with the shape of `loc`), scored over a neural or diagonal-noise modality
+  with no pixel-by-pixel array, so a preference over an image is affordable.
+- **Rounds of different durations** (`design/step-durations.md` T1, T3, T4, T8):
+  `SystemParams.durations`, `{"u_option": [300.0, 40.0]}`, gives a round a length per level of
+  one discrete control node, in the unit the preferences are per. The objective never reads a
+  duration; `System.elapsed(action, params)` returns the realised action's duration for an outer
+  loop's clock, and `run` holds a node that declares durations for its option (Compose, below).
+  The
+  `hybrid_aif.durations` module writes what a long step needs: `compose(kernel, n)`, the kernel
+  of `n` repeats of a per-tick linear-Gaussian kernel; `discretise(A, B, Q, dt)`, the exact
+  zero-order-hold kernel of a continuous-time system over a duration (one `dt` per level gives a
+  per-mode kernel); and `accumulated_target(target, durations)`, a per-tick Gaussian or
+  categorical target as the per-level conditional target of a step.
 - Continuous control nodes (a `Box` in `SystemParams.control`, read by a
   neural transition, a linear-Gaussian `G u` term or a nonlinear map) beside
   discrete ones, mixed spaces as structure; static shapes throughout;
@@ -44,6 +69,12 @@ What the library can do, shipped only. Details: `project-brief.md` (architecture
   through its moments; `as_env` samples through `f`; described and rebuilt by the
   registered name of `f`'s class, `register_transition("<package>.<name>", cls)`, and its
   fields (`design/nonlinear-transitions.md`).
+  **Switching nonlinear dynamics**: discrete state factors named in the factor's `B_deps`
+  switch the map, as they switch a `LinearGaussianTransition`'s per-mode bank. The mode reaches
+  `f` as an integer level in its place among `controls`, the innovations take one axis per
+  discrete parent, and the factor is carried as a mixture: each component is pushed through `f`
+  once per joint mode, weighted by the mode's belief, and reduced as the linear bank is. An
+  affine `f` per mode equals the linear bank to float tolerance (N4, amendment of 2026-11-15).
   **Process noise that depends on the state and the controls**
   (`NonlinearGaussianTransition(..., noise_scale="per_coordinate")`): `f` returns `(mean,
   scale)` and the innovations' Cholesky factor becomes `diag(scale) chol`, the scale read at
@@ -60,6 +91,17 @@ What the library can do, shipped only. Details: `project-brief.md` (architecture
   noise read from another state factor (cross-factor continuous parents are not built), or a
   scale on a linear-Gaussian transition (declare an affine `f` instead). An observation's noise
   varies over the observed state by its own mechanism, a `NoiseMap` (below).
+- **Process noise declared once, and learned**: a `ConditionalGaussian` innovation may declare
+  its `chol` as `(d, d)` beside a `loc` with the parent axes, one noise shared by every mode
+  with the mean per mode, so a plan's covariance recursion is the same for every policy and is
+  evaluated once (`design/policy-independent-leaves.md`). `LinearGaussianTransition` and
+  `NonlinearGaussianTransition` take `noise_prior=`, an `InverseGamma` or `InverseWishart` over
+  the innovations' covariance, shared across the modes or one per mode; prediction, planning,
+  the closed loop and `as_env` then read the prior's point `chol(Ψ/ν)`, and `learn` updates it
+  (Learn, below). A noise may also be a parameter variable: an `InverseGamma` or
+  `InverseWishart` in `SystemParams.parameters`, read by transitions as
+  `noise_prior=Parameter(name)` and by linear-Gaussian observations as `noise=Parameter(name)`,
+  learned once from all its readers and priced once (`design/process-noise-learning.md` D1, D4).
 - **A Gaussian emission over categorical parents alone** (`gaussian_emission(loc, R_chol)`):
   the linear-Gaussian family with an empty regressor block, a Gaussian mixture whose
   component label is the parent; it sends the parents the exact categorical message of its
@@ -119,7 +161,13 @@ What the library can do, shipped only. Details: `project-brief.md` (architecture
   (a rate keyed by a reader raises and names it); novelty on each reader is unchanged; the
   description length prices the variable once; the description document records it under a
   top-level `parameters` entry with each reader pointing at it; `merge` identifies two
-  components' variables with `Identify`. A neural (gradient) declaration is refused with NotImplementedError; see the design note for the second build. An `Identify` identifies a variable outright: the two components of one particle share it, with no blanket between them on it, and `write_back` is bookkeeping of that one home between views (`design/nesting-and-coupling.md` N2, N6). A separate mind joined by `couple` never takes another's table this way; it receives a report of counts through an action node.
+  components' variables with `Identify`. A noise covariance is a parameter variable in the same
+  way (the process-noise entry above). A neural (gradient) declaration is refused with
+  NotImplementedError; see the design note for the second build. An `Identify` identifies a
+  variable outright: the two components of one particle share it, with no blanket between them
+  on it, and `write_back` is bookkeeping of that one home between views
+  (`design/nesting-and-coupling.md` N2, N6). A separate mind joined by `couple` never takes
+  another's table this way; it receives a report of counts through an action node.
 
 - **A slow factor's reading pooled over an option level** (`design/step-durations.md` T10):
   `System(readings=(("<factor>", "<control node>"),))` with `SystemParams.readings[<factor>]`, a
@@ -150,6 +198,32 @@ What the library can do, shipped only. Details: `project-brief.md` (architecture
   module. An externally supplied vector is a sensation of this System; whatever another mind
   sends arrives as a value realised from an action node of the sender (`design/nesting-and-coupling.md` N1, N8).
   `predict_beliefs` is the open-loop rollout.
+- **Recognition beside analytic factors** (`design/recognition-beside-analytic.md` R1 to R8): a
+  System takes the neural state-space path only when it declares a `Deterministic` carry or an
+  `MLPCategorical` code; on the analytic path a recognition entry, for a state factor or an
+  auxiliary variable, is a measurement of the variable and not its posterior. A Gaussian output
+  is an observation of the factor through the identity map with the module's scale as its
+  noise, applied after every modality and to every component of a mixture (under
+  `mixture_schedule="mode_aligned"`); a categorical output is a likelihood over the factor's
+  levels. The module must therefore be calibrated as a likelihood: trained under a flat prior
+  over the variable's range, or with its training prior divided out, because a module trained
+  as a posterior carries its prior and the analytic prior would be counted twice. Its parents
+  are `obs:<modality>`, `external:<name>` and `recognition:<name>` of another entry. It replaces
+  the engine's inversion of the modalities it reads, which enter the free energy as expected
+  log-likelihoods (`detail.recognition_log_evidence`, `detail.covered_terms`); an entry whose
+  observed parent is absent contributes nothing; the module is frozen on this path (a nonzero
+  rate on `recognition:<variable>` in `learn` is refused).
+- **A neural likelihood inverted by linearisation** (`design/recognition-beside-analytic.md`
+  L1 to L10): an `MLPConditional` in `likelihood` over a Gaussian-carried or mixture-carried
+  factor is read at a belief as the linear-Gaussian model whose moments match the belief's push
+  through the network, by its `propagation` (`"first_order"`, the Jacobian at the mean, or
+  `"unscented"`). `infer_states` conditions on it, per component of a mixture and per level of
+  a categorical parent; planning reads the same model, linearised again at each belief along
+  the plan, in every term; an `obs_targets` entry on it is a Gaussian over its output (a
+  preference over pixels); and `learn` trains the network by the gradient of the free energy
+  `infer_states` reports. Its noise is independent across its `p` readings, so the update runs
+  in state space at `O(p d²)` with no `p` by `p` array (`inference.DiagonalNoise` is that noise
+  for `inference.condition`).
 
 ## Plan
 
@@ -164,7 +238,13 @@ What the library can do, shipped only. Details: `project-brief.md` (architecture
   interpolation, differentiable for the gradient planner, evaluated at the
   belief's mean everywhere; describable) makes the gain plan-dependent, so a plan
   detours to where the sensor is precise; `present=` on `infer_policies` and
-  `planner_context` says which modalities the plan expects at each step. Under the default
+  `planner_context` says which modalities the plan expects at each step. It may be given per
+  level of a control node (`{"answer": {"u_option": (False, True, False)}}`), read at each
+  step's level of the node, so a modality that is absent under some levels is scored exactly
+  (D4). The noise map may be levelled: `GridNoiseMap.values` may lead with one axis per
+  categorical parent of the modality (an action node counts), a level selected first and the
+  grid read at the belief's mean after, built for a modality whose mode parents are all action
+  nodes or that has none (D3, amendment). Under the default
   `"prior"` every step reads the prior belief, so a plan that dwells at a cue is credited
   with its information at each step, the per-step convention pymdp shares; the posterior
   chain removes that for Gaussian-carried factors, and for a categorical channel, whose
@@ -186,6 +266,30 @@ What the library can do, shipped only. Details: `project-brief.md` (architecture
   Carlo of the nonlinear unicycle (0.2 % here, its linearisation error). Nonlinear transitions
   use their propagation's linearisation; refused on mixture-carried factors, neural
   transitions and the amortized path.
+- **A modality over an action node** (`design/action-node-modalities.md`): an observation that
+  depends on what the agent did this round (an answer that arrives only when the agent asked)
+  is a modality whose parent is the action node, with no indicator dimension in the state. At a
+  plan step the node's belief is `P(a | u_t)`: the level's one-hot under the delta kernel, the
+  kernel's column under a declared actuator. A tabular modality or a Gaussian emission over the
+  node contracts over that belief; a linear-Gaussian modality whose mode parents are all action
+  nodes selects its head and noise at the node's level, the factor staying one Gaussian.
+- **Parameters learned within a plan** (`design/parameters-within-the-plan.md`):
+  `System(plan_learning=...)` names the learnable tables a plan reads as learned within it, in
+  the grammar of `learn`'s rates (`"transition:<factor>"`, `"likelihood:<modality>"`,
+  `"parameter:<name>"`, or `True` for every one). Each named table rides the planning carry as
+  working Dirichlet counts, seeded from the posterior the plan starts from and absorbing every
+  imagined step's expected count statistic, so a later read of the table predicts through the
+  counts the plan has imagined and its novelty is that of the counts before the step; under the
+  sophisticated planner each `branch_on` branch absorbs its own outcome.
+  `System(sophisticated=...)` declares both halves of sophisticated planning in one tuple of
+  selector keys: an `"obs:<modality>"` key branches on that modality, and a `"transition:"`,
+  `"likelihood:"` or `"parameter:"` key carries that table's counts within the plan. Refused on
+  the amortized path.
+- **What the gradient and mixed planners report**: the result carries `gradient_trace` (the
+  root mean square of the gradient before each step) and `best_step` (the index of the plan
+  returned, `0` the warm start); `starts=` descends from several warm starts; and
+  `infer_policies(return_policies=True)` returns the policy set the planner scored
+  (`design/gradient-planner-floor.md`, `design/mixed-control-planning.md`).
 - Enumeration planner at pymdp speed parity (`metrics=False` ~45µs/tick on
   the H=2 T-maze against pymdp's 35, dispatch-bound; the prefix-sharing tree
   wins from H=3–4 on; >15k full ticks/s laptop CPU), **CEM over
@@ -285,7 +389,11 @@ What the library can do, shipped only. Details: `project-brief.md` (architecture
   one).
 - Every Interval carries **`derived`** — whether a derivation guarantees
   its enclosure — and a tree with any net-estimated leaf folds to
-  `derived=False`: the honesty flag, never a warning.
+  `derived=False`: the honesty flag, never a warning. It also carries **`approximate`**:
+  `derived` says the enclosure holds on the model the planner was handed, `approximate` that
+  this model is a linearised or quadrature reading of the declared one (a neural or nonlinear
+  transition, a neural likelihood, or a factor or modality that reads one); a purely
+  linear-Gaussian model has no approximate leaf (`design/recognition-beside-analytic.md` L7).
 - **Compiling an agent loop** (`design/recompilation.md`): call the faces through
   `system.compiled()`, which returns the System's `infer_states`, `infer_policies`, `act`,
   `update_empirical_prior` and `learn` as compiled functions of the same signatures. The System
@@ -373,6 +481,13 @@ What the library can do, shipped only. Details: `project-brief.md` (architecture
   is refused, and so is a selection that splits a growable factor's blocks.
   A plain copy, exact when the rebuild does not re-express what was learned
   (`design/parameter-learning.md` D9).
+- **Process noise** (`design/process-noise-learning.md` D2, D3): under a transition's
+  `noise_prior`, `learn` absorbs the exact pairwise residual scatter of the one-step smoother
+  over `(prev_beliefs, beliefs)`, cross-covariance included, under the rate key
+  `transition:<factor>:noise`; a discrete control node selects the mode, and a nonlinear map is
+  linearised at the previous mean. `System.log_evidence` has the noise priors' closed form, and
+  the description length prices the prior as an emission's noise prior. Not built: a
+  mixture-carried factor, the unscented rule, and a novelty term for the noise.
 - Field-proven: the downstream coverage agent learns per-cell sensor
   noise online, seeded from and replacing its heuristic estimator
   (written up in that repository).
@@ -675,6 +790,31 @@ What the library can do, shipped only. Details: `project-brief.md` (architecture
   boxes alone totals its ports' codes (`design/description-length.md` D3, notes of 2026-11-10). The survey world
   (`examples/survey_world.world_system`) is one: its placeholder tables are gone, `world_step` is as
   it was, and the runs are bitwise. `composing-systems.md`, "External processes: a black box".
+- **Replicas and groups under `run`** (`design/batched-run.md`): `run(..., batch=B)` runs `B`
+  replicas of a closed System by one program, replica `b` under `fold_in(key, b)` (or `key[b]`
+  for a stack of keys). A replica is the unbatched run under its key up to float rounding:
+  bitwise on the tabular fixtures under the simultaneous and sequential orders, and to the last
+  place where the vmapped program fuses a step differently, which a long closed loop can grow
+  into a different trajectory, so replicas compare with replicas. `per_replica=` names the
+  inputs with a leading replica axis (the params, a node's seed in `carries`), `record=` the
+  fields stacked over rounds, `chunk=` runs the scan in compiled chunks and `replicas_per_pass=`
+  in host passes. Replicas run in parallel only across devices, and a CPU host has one unless
+  `XLA_FLAGS=--xla_force_host_platform_device_count=N` is set before jax is imported. A tuple
+  key of `steps`, `steps={("agent.rover1", "agent.rover2"): step}`, steps copies of one leaf by
+  one vmapped call of the step. Every round is one compiled `lax.scan` from the reset, so a
+  check of a value inside it cannot raise and is recorded in `Trajectory.faults` (a write-back
+  that was not applied, a level out of range); `Trajectory.timing` holds the compile and scan
+  times and the device count; and a slot whose variable has no value yet in round 0 is handed a
+  `Maybe(value, present)`.
+- **Float precision follows the model** ("Float precision" in `api/system.rst`): the package
+  computes in the float dtype of the arrays it is given (at least float32), arrays of different
+  dtypes compute in the wider where they meet, and nothing is narrowed implicitly, so a 64-bit
+  model runs in 64-bit under JAX's 64-bit mode. `cast(tree, dtype, where=None)` moves the float
+  arrays of any tree (params, beliefs, one distribution, a network) to float32 or float64, and
+  `SystemParams.cast` is the same call on the params. A neural network computes in the dtype of
+  its weights (`dtype=` on its constructor chooses the dtype they are drawn in), and a replay
+  buffer stores in the dtype it was declared with. A model with parts in different float dtypes
+  runs in the wider one, and `run` settles the dtype of each value it carries before its loop.
 - **Shipped to robots**: the downstream coverage agent (EFE-driven coverage
   at tuned-heuristic parity with the hand-tuned coefficients removed;
   stage-2 learns localization noise online).
@@ -695,7 +835,7 @@ What the library can do, shipped only. Details: `project-brief.md` (architecture
   (declared reference models, concrete environments, fixtures), with
   the one-way import rule enforced by a test.
 
-3,027 tests (3,019 in the default selection; `-m notebook` and `-m slow`
+4,314 tests (4,305 in the default selection; `-m notebook` and `-m slow`
 are opt-in); ruff-clean; the executed notebooks (`examples/demo.ipynb`,
 `examples/objectives_a_la_carte.ipynb` — one declared T-maze under five
 objectives, `examples/hide_and_seek.ipynb` — a prey and a predator coupled
