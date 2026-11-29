@@ -107,7 +107,8 @@ class Reader(Protocol):
     ``lengths`` and ``offsets`` give each stored episode's step count and its first step in the
     flat storage; ``column_names`` the stored columns; ``read_slice(ep_idx, start, end)`` returns
     steps ``start`` to ``end`` of one episode as a column dict. A :class:`Format`'s
-    ``open_reader`` returns one.
+    ``open_reader`` returns one. A reader that holds a resource (an open file, a cached episode)
+    may define ``close()``, which a dataset over it calls when the dataset is closed.
     """
 
     @property

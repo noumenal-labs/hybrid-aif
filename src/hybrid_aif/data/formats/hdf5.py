@@ -103,20 +103,13 @@ class HDF5Writer:
                 f"{self.path} already exists; use mode='overwrite' or mode='append'"
             )
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        if exists and self.mode == "append":
-            self._f = h5py.File(self.path, "a")
-            for key in _META_KEYS:
-                if key not in self._f:
-                    self._f.create_dataset(key, shape=(0,), maxshape=(None,), dtype=np.int64)
-            lengths = self._f["ep_len"][:]
-            self._ptr = int(lengths.sum()) if len(lengths) else 0
-            schema = _file_schema(self._f)
-            self._schema = schema if schema else None
-        else:
-            self._f = h5py.File(self.path, "w")
-            for key in _META_KEYS:
-                if key not in self._f:
-                    self._f.create_dataset(key, shape=(0,), maxshape=(None,), dtype=np.int64)
+        self._f = h5py.File(self.path, "a" if exists and self.mode == "append" else "w")
+        # the episode index exists from the start, so a file with no episode reads as empty
+        for key in _META_KEYS:
+            if key not in self._f:
+                self._f.create_dataset(key, shape=(0,), maxshape=(None,), dtype=np.int64)
+        self._ptr = int(self._f["ep_len"][:].sum())
+        self._schema = _file_schema(self._f) or None
         return self
 
     def __exit__(self, *exc) -> None:
@@ -131,9 +124,6 @@ class HDF5Writer:
             self._schema = episode_schema(ep_data)
             for col, (shape, dtype) in self._schema.items():
                 self._f.create_dataset(col, shape=(0, *shape), maxshape=(None, *shape), dtype=dtype)
-            for key in _META_KEYS:
-                if key not in self._f:
-                    self._f.create_dataset(key, shape=(0,), maxshape=(None,), dtype=np.int64)
         else:
             check_schema(self._schema, ep_data, f"hdf5 append to '{self.path}'")
 

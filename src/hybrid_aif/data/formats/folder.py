@@ -40,11 +40,7 @@ class FolderReader:
     def __init__(self, path) -> None:
         self.path = Path(path)
         self.lengths = np.load(self.path / _INDEX).astype(np.int64)
-        self.offsets = (
-            np.concatenate(([0], np.cumsum(self.lengths[:-1]))).astype(np.int64)
-            if len(self.lengths)
-            else np.zeros((0,), dtype=np.int64)
-        )
+        self.offsets = np.cumsum(self.lengths) - self.lengths
         self._files = _episode_files(self.path)
         if len(self._files) != len(self.lengths):
             raise ValueError(
