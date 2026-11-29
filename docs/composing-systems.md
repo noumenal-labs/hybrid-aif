@@ -98,9 +98,10 @@ tuple containers do not load (dict leaves flatten in sorted-name order).
 >    convention governs tabular families only
 >    (`distributions/conditional.py:21`).
 >
-> Two more worth knowing: `num_controls[f]` is `1`, not `0`, for an
-> uncontrolled factor; and observations are typed per modality — an `int32`
-> level index for a tabular modality, a float array for an LG one.
+> Three more worth knowing: sizes are inferred from the transition tables;
+> the trailing control axis has size `1`, not `0`, for an uncontrolled discrete 
+> factor; and observations are typed per modality — an `int32` level index for 
+> a tabular modality, a float array for an LG one.
 >
 > A **memoryless** (reactive) factor is `B_deps[f] = ()` with a table of shape
 > `(levels, control_levels)` and `parent_ndims=1`: the control axis is its only
