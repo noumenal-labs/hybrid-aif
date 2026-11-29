@@ -106,7 +106,8 @@ def test_a_subsystem_record_names_its_state_factors_states():
     assert not hasattr(meta["agent"], "factors")
     with pytest.raises(TypeError, match="factors"):
         Subsystem(factors=(0,), modalities=())
-    with pytest.raises(ValueError, match="factors"):
+    # a named tuple refuses an unknown field with ValueError up to Python 3.12, TypeError from 3.13
+    with pytest.raises((TypeError, ValueError), match="factors"):
         meta["agent"]._replace(factors=(0,))
 
 
