@@ -27,6 +27,7 @@ from hybrid_aif import (
     MLPConditional,
     System,
     SystemParams,
+    gaussian_emission,
 )
 from hybrid_aif.composition import joint_planner
 from hybrid_aif.composition.merge import Link, merge, subsystem
@@ -310,6 +311,43 @@ def test_a_linear_gaussian_emission_realises_its_mean_and_covariance():
     )
     np.testing.assert_allclose(np.asarray(draw.mean(0)), np.asarray(mean), atol=0.03)
     np.testing.assert_allclose(float(draw.var()), float(cov[0, 0]), rtol=0.1)
+
+
+@pytest.mark.parametrize("noise", ["shared", "per_level"])
+def test_a_gaussian_emission_over_levels_alone_realises_its_mixture_moments(noise):
+    """A Gaussian emission over a categorical parent alone (a head of zero width, one offset per
+    level) realised by ``mode`` and ``stats``: from a belief, the moments of the mixture over
+    the levels; from a level, that level's offset and noise. Checked against the draws."""
+    agent, agent_params = tmaze_system()
+    levels = agent_params.initial_state_prior["location"].probs.shape[-1]
+    loc = jnp.arange(2.0 * levels).reshape(levels, 2)
+    chol = jnp.asarray([[0.5, 0.0], [0.2, 0.4]])
+    if noise == "per_level":
+        chol = chol * jnp.arange(1.0, levels + 1)[:, None, None]
+    chols = np.broadcast_to(np.asarray(chol), (levels, 2, 2))
+    params = dataclasses.replace(agent_params, emission={"y": gaussian_emission(loc, chol)})
+    probs = jnp.asarray([0.1, 0.3, 0.2, 0.15, 0.25])[:levels]
+    probs = probs / probs.sum()
+    belief = {"location": Categorical.from_probs(probs)}
+
+    def emit(realise, values, key=KEY):
+        system = dataclasses.replace(agent, emissions={"y": Emission(("location",), realise)})
+        return system.emit(key, params, values)["y"]
+
+    want_mean = np.asarray(probs) @ np.asarray(loc)
+    spread = np.asarray(loc) - want_mean
+    within = np.einsum("jok,jpk->jop", chols, chols)
+    want_cov = np.einsum("j,jop->op", probs, within + np.einsum("jo,jp->jop", spread, spread))
+    mean, cov = emit("stats", belief)
+    np.testing.assert_allclose(np.asarray(mean), want_mean, rtol=1e-6)
+    np.testing.assert_allclose(np.asarray(cov), want_cov, rtol=1e-5)
+    np.testing.assert_array_equal(np.asarray(emit("mode", belief)), np.asarray(mean))
+    mean_1, cov_1 = jax.jit(lambda q: emit("stats", {"location": q}))(jnp.asarray(1))
+    np.testing.assert_allclose(np.asarray(mean_1), np.asarray(loc[1]), rtol=1e-6)
+    np.testing.assert_allclose(np.asarray(cov_1), chols[1] @ chols[1].T, rtol=1e-6)
+    draws = jax.vmap(lambda k: emit("sample", belief, k))(jax.random.split(KEY, 20000))
+    np.testing.assert_allclose(np.asarray(draws.mean(0)), want_mean, atol=0.1)
+    np.testing.assert_allclose(np.cov(np.asarray(draws).T), want_cov, rtol=0.1, atol=0.1)
 
 
 def test_a_neural_kernel_is_realised_by_a_draw_only():

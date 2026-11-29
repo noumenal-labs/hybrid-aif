@@ -5,6 +5,11 @@ recorded here. An entry says what to change when upgrading, where there is
 anything. What the library can do now is in `docs/capabilities.md`, and the
 decisions behind it are in `docs/design/`.
 
+## 0.24.1 (2026-11-28)
+
+`emit` realises a Gaussian emission over categorical parents alone (`gaussian_emission`) by
+`mode` and `stats`; it raised `ZeroDivisionError`, and only `sample` worked.
+
 ## 0.24.0 (2026-11-28)
 
 No level of a control node stands for an action that was not taken.

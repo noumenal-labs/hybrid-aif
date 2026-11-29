@@ -11,6 +11,8 @@ covariance (``H mu + c`` and ``H S H^T + R`` for one mode). A neural kernel is r
 only. :meth:`hybrid_aif.system.System.emit` is the face; the functions here are its parts.
 """
 
+import math
+
 import jax
 import jax.numpy as jnp
 from jax import Array
@@ -100,10 +102,13 @@ def linear_gaussian(decl, parents: tuple, realise: str, name: str):
         w = jnp.ones((), c.dtype)  # the mixture weights start in the kernel's dtype
         for value, levels in zip(modes, lead, strict=True):
             w = w[..., None] * _weights(value, levels)
-        Hs = jnp.broadcast_to(H, (*lead, d_obs, H.shape[-1])).reshape(-1, d_obs, H.shape[-1])
-        cs = jnp.broadcast_to(c, (*lead, d_obs)).reshape(-1, d_obs)
-        Rs = jnp.broadcast_to(R, (*lead, d_obs, d_obs)).reshape(-1, d_obs, d_obs)
-        w = w.reshape(-1)
+        # the count of joint modes is given, not inferred: a head of zero width has no entries
+        # for a reshape to infer it from
+        n = math.prod(lead)
+        Hs = jnp.broadcast_to(H, (*lead, d_obs, H.shape[-1])).reshape(n, d_obs, H.shape[-1])
+        cs = jnp.broadcast_to(c, (*lead, d_obs)).reshape(n, d_obs)
+        Rs = jnp.broadcast_to(R, (*lead, d_obs, d_obs)).reshape(n, d_obs, d_obs)
+        w = w.reshape(n)
     else:
         Hs, cs, Rs, w = H[None], c[None], R[None], jnp.ones((1,), c.dtype)
     m = jnp.einsum("jod,d->jo", Hs, mu) + cs

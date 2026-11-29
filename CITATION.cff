@@ -12,7 +12,7 @@ authors:
     given-names: Jason
     affiliation: Noumenal Labs
   - name: Noumenal Labs
-version: 0.24.0
+version: 0.24.1
 date-released: 2026-11-28
 license: MIT
 url: "https://noumenal-labs.github.io/hybrid-aif/"
