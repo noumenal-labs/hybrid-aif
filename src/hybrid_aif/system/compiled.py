@@ -39,7 +39,9 @@ static: a face's ``metrics``, ``detail``, ``selection``, ``mode``, ``use_bound``
 ``support_floor`` arguments, the planner callable, and every field of the System. Each face is
 watched by :func:`hybrid_aif.debug.watch`: a second trace of a face emits a
 :class:`~hybrid_aif.debug.RetraceWarning` naming what changed, comparing against the last trace
-of the same face and System by value, whichever compiled object made it.
+of the same face and System by value, whichever compiled object made it. The last traces of
+the most recently used Systems are kept (``_SNAPSHOT_LIMIT`` entries, one per face and
+System); a System traced again after its entry was dropped gets no warning for that trace.
 
 Design: docs/design/recompilation.md R6, R7.
 """
@@ -47,7 +49,6 @@ Design: docs/design/recompilation.md R6, R7.
 from __future__ import annotations
 
 import collections
-import contextlib
 import functools
 import inspect
 import weakref
@@ -252,11 +253,15 @@ def _complete_priors(system, params, priors, face: str):
 # The body of each runs once per trace, which is what ``_TRACES`` counts.
 
 _TRACES: collections.Counter = collections.Counter()
+#: The most entries the snapshot store holds, one per face and System (so the last traces of
+#: about fifty Systems). An entry holds its System, so the bound is also what lets a compiled
+#: System be collected.
 _SNAPSHOT_LIMIT = 256
 
 
 class _SnapshotStore(collections.OrderedDict):
-    """Bounded LRU store of the last traced signature per ``(face, System)``."""
+    """The last traced signature per ``(face, System)``, holding at most ``limit`` entries: a
+    write past the limit drops the entry least recently read (by ``get``) or written."""
 
     def __init__(self, limit: int = _SNAPSHOT_LIMIT) -> None:
         super().__init__()
@@ -278,6 +283,12 @@ class _SnapshotStore(collections.OrderedDict):
 
 #: The last traced call signature per ``(face, System)``, shared by every watcher.
 _SNAPSHOTS: _SnapshotStore = _SnapshotStore()
+
+
+def _forget(ident: int) -> None:
+    """Drop the snapshots stored under a System's ``id``."""
+    for face in FACES:
+        _SNAPSHOTS.pop((face, ident), None)
 
 
 def _counted(face: str) -> Callable:
@@ -431,13 +442,10 @@ class CompiledSystem:
         try:
             hash(system)
             ident: Any = system
-        except TypeError:  # pragma: no cover  a System holding an unhashable field
+        except TypeError:  # a System holding an unhashable field
             ident = id(system)
-            with contextlib.suppress(TypeError):
-                weakref.finalize(
-                    system,
-                    lambda i=ident: [_SNAPSHOTS.pop((face, i), None) for face in FACES],
-                )
+            # an id is reused once its object is collected: the entries go with the System
+            weakref.finalize(system, _forget, ident)
         self._watched = {
             face: debug.watch(
                 _JITS[face],
