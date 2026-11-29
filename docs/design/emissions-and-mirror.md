@@ -121,6 +121,12 @@ reproduced exactly; the review added three (a discrete and a continuous node wit
 linear-Gaussian transition; the lagged learnable system under `param_key`; shared transition and
 likelihood variables under `param_key`), also exact over thirty ticks.
 
+*Note 2026-11-28:* two of the recorded cases have a modality that reads an action node (the
+modality over an action node, the non-identity actuator). Their recordings held that modality's
+observation at the reset too, drawn as though the action had been level 0. The reset gives no
+such observation since 0.24.0 (`action-node-modalities.md`, S3), so that one value was removed
+from each file; the fifty steps are as recorded.
+
 ## 3. The three bindings
 
 *Superseded in part on 2026-11-08 (`engine-consolidation.md`, "The bindings: identify, link,

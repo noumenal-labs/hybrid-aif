@@ -1133,8 +1133,9 @@ view's names (`None` on the reset call), `out` every out-port, and the carry is 
 step keeps; the reset call, the timing rules, the keys and the `Trajectory` (`received`,
 `emitted`, `start`, `carries`) are those of any leaf. `env_step(env, params=None, *, actions=None)`
 is that step for a positional (pymdp-style) environment: one out-port per observation in the
-environment's order, level in-ports filling a level action at their factors (`actions` maps an
-in-port to its factor, in-port `k` at factor `k` by default; every position needs an in-port
+environment's order, level in-ports filling a level action at their positions (a position is a
+state factor, or an action node where the environment declares those; `actions` maps an in-port
+to its position, in-port `k` at position `k` by default; every position needs an in-port
 unless the environment's params show it takes no action, the step choosing no level itself), float
 in-ports concatenated into the continuous action; on the same keys it steps the environment as `GenerativeEnv.wrap` does, without
 a modelling System to name it.

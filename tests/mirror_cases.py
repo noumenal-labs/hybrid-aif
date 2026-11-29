@@ -3,8 +3,9 @@
 Each case builds a System and its parameters, with the options its forward run is made under;
 :func:`record` runs the environment ``as_env`` returns for 50 ticks (reset, then 50 steps) and
 returns every observation, state and realised action as arrays. ``tests/data/as_env_<case>.npz``
-holds that record as the environment produced it before the mirror existed, and
-``tests/test_mirror.py`` checks that the mirror-based ``as_env`` reproduces it exactly.
+holds that record as the environment produced it before the mirror existed (an observation that
+reads an action node over the steps alone, the reset giving none), and ``tests/test_mirror.py``
+checks that the mirror-based ``as_env`` reproduces it exactly.
 """
 
 import dataclasses

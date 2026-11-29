@@ -726,10 +726,10 @@ def test_env_step_refuses_a_level_out_of_range_and_an_uncontrolled_factor():
     system, params = couple({"brain": brain, "world": world}, [Identify("brain.a", "world.a_loc")])
     # every round is traced (design batched-run.md Phase C): the level is checked as the round
     # runs, and the run stops with the sentence
-    with pytest.raises(Exception, match="holds a level outside .*factor 0 .* takes 5 action"):
+    with pytest.raises(Exception, match="holds a level outside .*position 0 .* takes 5 action"):
         run(system, params, 1, KEY, {"brain": say(6), "world": env_step(env, env_params)})
     uncontrolled = env_step(env, env_params, actions={"a_loc": 1})
-    with pytest.raises(ValueError, match="factor 1, which the environment's transitions take no"):
+    with pytest.raises(ValueError, match="position 1 .* which its transitions take no action on"):
         run(system, params, 1, KEY, {"brain": say(1), "world": uncontrolled})
 
 
@@ -822,7 +822,7 @@ def test_env_step_reads_the_levels_of_an_action_node_under_a_control_table():
     first, second = both._table.control_names
     seen, _, _ = step(both, KEY, {first: jnp.asarray(1), second: jnp.asarray(2)}, state, None)
     assert set(seen) == {"see_x", "see_y"}
-    with pytest.raises(ValueError, match="holds level 2, and factor 0 .* takes 2 action levels"):
+    with pytest.raises(ValueError, match="holds level 2, and position 0 .* takes 2 action levels"):
         step(both, KEY, {first: jnp.asarray(2), second: jnp.asarray(0)}, state, None)
 
 

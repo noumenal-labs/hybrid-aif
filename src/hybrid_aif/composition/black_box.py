@@ -181,17 +181,18 @@ def env_step(env: Env, params: Any = None, *, actions: Mapping[str, int] | None 
     observations a tuple in modality order and the action of ``env.action_template()``'s form.
     The black box the step runs declares one out-port per observation, in that order, each of the
     observation's type; its in-ports fill the action. Level in-ports make a level action (an
-    integer vector, one level per state factor): each in-port is one level at its position,
-    ``actions`` mapping an in-port's name to its state factor (by default in-port ``k`` at state
-    factor ``k``). Every position needs an in-port, except one the environment's own params
+    integer vector of ``action_template``'s length; a position of it is a state factor, or an
+    action node where the environment declares those): each in-port is one level at its
+    position, ``actions`` mapping an in-port's name to its position (by default in-port ``k`` at
+    position ``k``). Every position needs an in-port, except one the environment's own params
     show takes no action (one level on its action axis), which is at that level; a position
     left without one is refused, since nothing would choose its level. Float in-ports make a
     continuous action: their vectors concatenated in declaration order (in the widest of their
     float dtypes) are the whole vector, of ``action_template``'s size. In-ports of both kinds are
     refused. Where the environment's own params show its transitions (a tabular process:
-    ``params.transition``, one table per state factor, the action axis last), a level outside a
-    state factor's action axis and an in-port mapped onto a state factor that takes no action are
-    refused; elsewhere the environment receives the levels as given. ``params`` are the
+    ``params.transition``, one table per state factor, holding each action axis), a level
+    outside a position's action axis and an in-port mapped onto a position that takes no action
+    are refused; elsewhere the environment receives the levels as given. ``params`` are the
     environment's own, passed to every call.
 
     The reset call (``obs is None``) is ``env.reset(key, params)``, or ``env.reset(key, params,
@@ -258,22 +259,24 @@ def env_step(env: Env, params: Any = None, *, actions: Mapping[str, int] | None 
             at = positions.get(_short(u), k)
             if not 0 <= at < template.shape[0]:
                 raise ValueError(
-                    f"env_step: in-port {_short(u)!r} sits at factor {at}, and the environment's "
-                    f"action has {template.shape[0]} position(s); pass actions={{port: factor}}"
+                    f"env_step: in-port {_short(u)!r} sits at position {at}, and the "
+                    f"environment's action has {template.shape[0]} position(s); pass "
+                    "actions={port: position}"
                 )
             level = jnp.asarray(obs[u], jnp.int32)  # traced inside run's compiled rounds
             if axes[at] is not None and axes[at] < 2:
                 raise ValueError(
-                    f"env_step: in-port {_short(u)!r} sits at factor {at}, which the "
-                    "environment's transitions take no action on (one level on its action axis); "
-                    "map it onto a controlled factor with actions={port: factor}"
+                    f"env_step: in-port {_short(u)!r} sits at position {at} of the "
+                    "environment's action, which its transitions take no action on (one level on "
+                    "its action axis); map it onto a position that takes one with "
+                    "actions={port: position}"
                 )
             concrete = not isinstance(level, jax.core.Tracer)
             if concrete and axes[at] is not None and not 0 <= int(level) < axes[at]:
                 raise ValueError(
-                    f"env_step: in-port {_short(u)!r} holds level {int(level)}, and factor {at} "
-                    f"of the environment takes {axes[at]} action levels; drive it within "
-                    f"[0, {axes[at]})"
+                    f"env_step: in-port {_short(u)!r} holds level {int(level)}, and position "
+                    f"{at} of the environment's action takes {axes[at]} action levels; drive it "
+                    f"within [0, {axes[at]})"
                 )
             if not concrete and axes[at] is not None:
                 # inside run's compiled rounds the level is traced: checked as the round runs
@@ -281,8 +284,8 @@ def env_step(env: Env, params: Any = None, *, actions: Mapping[str, int] | None 
                     level,
                     (level < 0) | (level >= axes[at]),
                     f"env_step: in-port {_short(u)!r} holds a level outside [0, {axes[at]}), "
-                    f"and factor {at} of the environment takes {axes[at]} action levels; drive "
-                    f"it within [0, {axes[at]})",
+                    f"and position {at} of the environment's action takes {axes[at]} action "
+                    f"levels; drive it within [0, {axes[at]})",
                 )
             action = action.at[at].set(level.astype(template.dtype))
         filled = {positions.get(_short(u), k) for k, u in enumerate(ins)}

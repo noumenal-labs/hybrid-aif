@@ -3,7 +3,8 @@
 ``as_env`` is the mirror (each modality an emission), lowered, run forward by the positional
 process, so every environment it returns is the one the forward process always drew. The eight
 world models of :mod:`tests.mirror_cases` are recorded in ``tests/data/as_env_<case>.npz`` as that
-process produced them, 50 ticks of reset and step each, and must come back bit for bit.
+process produced them, 50 ticks of reset and step each, and must come back bit for bit. An
+observation that reads an action node has no value at the reset and is recorded over the steps.
 """
 
 import dataclasses
@@ -53,11 +54,7 @@ def test_as_env_over_the_mirror_reproduces_the_recorded_forward_samples(name):
     by_ulp = name == "mlp" and jax.config.jax_enable_x64
     for key, value in got.items():
         recorded = want[key.replace("/", "__")]
-        if len(value) != len(recorded):
-            #  an observation that reads an action node has none at the reset, where the recording
-            #  holds a draw under level 0: compared over the steps
-            assert key.startswith("obs/") and len(value) == len(recorded) - 1, key
-            recorded = recorded[1:]
+        assert value.shape == recorded.shape, key
         if by_ulp and np.issubdtype(recorded.dtype, np.floating):
             assert value.dtype == recorded.dtype == np.float32, key
             ulp = float(np.spacing(np.abs(recorded).max()))  # at the largest recorded value

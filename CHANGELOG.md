@@ -5,6 +5,12 @@ recorded here. An entry says what to change when upgrading, where there is
 anything. What the library can do now is in `docs/capabilities.md`, and the
 decisions behind it are in `docs/design/`.
 
+## 0.24.2 (2026-11-28)
+
+`env_step`'s error messages and docstring call an entry of a level action a position. They
+called it a factor, which misnamed it for an environment whose action holds one level per
+action node.
+
 ## 0.24.1 (2026-11-28)
 
 `emit` realises a Gaussian emission over categorical parents alone (`gaussian_emission`) by
