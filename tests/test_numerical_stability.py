@@ -3,6 +3,7 @@
 import jax
 import jax.numpy as jnp
 import numpy as np
+import pytest
 
 from hybrid_aif.distributions import Gaussian, TruncatedGaussian
 from hybrid_aif.planning.gradient import _laplace
@@ -46,3 +47,22 @@ def test_laplace_posterior_avoids_nan_on_ill_conditioned_spd_float32_hessian():
     assert isinstance(post, Gaussian)
     assert jnp.all(jnp.isfinite(post.chol))
     assert jnp.all(jnp.diag(post.chol) > 0.0)
+
+
+def test_a_curvature_with_no_finite_factor_in_float32_is_refused_with_a_sentence():
+    """A Hessian that passes the positive-definite check, but whose inverse has no finite
+    Cholesky factor in float32, raises: eagerly with its condition number, and under a trace."""
+    theta = 0.7
+    q = np.array([[np.cos(theta), -np.sin(theta)], [np.sin(theta), np.cos(theta)]])
+    hess = jnp.asarray(q @ np.diag([1e8, 1.0]) @ q.T, dtype=jnp.float32)
+    hess = 0.5 * (hess + hess.T)
+    assert float(jnp.min(jnp.linalg.eigvalsh(hess))) > 0.0
+
+    def score(x):
+        return 0.5 * (x @ hess @ x)
+
+    start = jnp.zeros((2,), dtype=jnp.float32)
+    with pytest.raises(ValueError, match="too ill-conditioned for its dtype.*condition number"):
+        _laplace(score, start, gamma=1.0)
+    with pytest.raises(Exception, match="too ill-conditioned for its dtype"):
+        jax.block_until_ready(jax.jit(lambda x: _laplace(score, x, 1.0).chol)(start))

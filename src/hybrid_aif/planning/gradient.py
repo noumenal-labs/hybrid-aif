@@ -31,8 +31,9 @@ the :class:`~hybrid_aif.distributions.TruncatedGaussian` on the box with the pla
 that covariance's diagonal as ``scale²`` (the cross-step correlations are not carried). With a
 box narrower than the curvature's standard deviation the posterior is close to uniform over the
 box, which is the correct restriction. A
-curvature that is not positive definite is refused, eagerly with a sentence and under a trace by
-``equinox.error_if``. The registered planner returns the plan as a one-member policy set
+curvature that is not positive definite is refused, and so is one too ill-conditioned for its
+inverse to have a finite Cholesky factor in the plan's dtype: eagerly with a sentence and under a
+trace by ``equinox.error_if``. The registered planner returns the plan as a one-member policy set
 ``(1, policy_len, action_dim)``, wrapped in a :class:`PlanPosterior` under ``"laplace"`` so that
 ``act`` can draw the emitted action from it.
 
@@ -422,6 +423,12 @@ _NOT_PD = (
     "control node)"
 )
 
+_ILL_CONDITIONED = (
+    "the curvature of G at the plan is too ill-conditioned for its dtype, so its Laplace "
+    'posterior has no finite Cholesky factor: plan with posterior="mode" (or, from float32, '
+    "plan in float64)"
+)
+
 
 def _laplace(score, plan: Array, gamma: float) -> Gaussian:
     """The Gaussian around ``plan`` with covariance ``(γ ∇²G)⁻¹`` over the flattened plan."""
@@ -429,11 +436,17 @@ def _laplace(score, plan: Array, gamma: float) -> Gaussian:
     flat = plan.reshape(-1)
     hessian = jax.hessian(lambda x: score(x.reshape(shape)))(flat)
     precision = gamma * 0.5 * (hessian + hessian.T)
-    smallest = jnp.min(jnp.linalg.eigvalsh(precision))
+    eigenvalues = jnp.linalg.eigvalsh(precision)
+    smallest = jnp.min(eigenvalues)
     if not isinstance(smallest, jax.core.Tracer) and not bool(smallest > 0.0):
         raise ValueError(f"{_NOT_PD} (smallest eigenvalue {float(smallest):.3g})")
     precision = eqx.error_if(precision, ~(smallest > 0.0), _NOT_PD)
-    return Gaussian(loc=flat, chol=cholesky_of_inverse(precision))
+    chol = cholesky_of_inverse(precision)
+    finite = jnp.all(jnp.isfinite(chol))
+    if not isinstance(finite, jax.core.Tracer) and not bool(finite):
+        condition = float(jnp.max(eigenvalues) / smallest)
+        raise ValueError(f"{_ILL_CONDITIONED} (condition number {condition:.3g})")
+    return Gaussian(loc=flat, chol=eqx.error_if(chol, ~finite, _ILL_CONDITIONED))
 
 
 def make_gradient_planner(**kwargs) -> Planner:
