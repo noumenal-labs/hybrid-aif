@@ -335,6 +335,24 @@ def test_propagate_accepts_conditional_gaussian():
         propagate(m, Fs, noise, Q_chols, tlw)
 
 
+@pytest.mark.parametrize("bad_ndims", [(3, 2), [2], True, 1.5])
+def test_a_parent_ndims_that_is_not_an_integer_count_is_refused(bad_ndims):
+    match = "parent_ndims must be an int count"
+    with pytest.raises(TypeError, match=match):
+        ConditionalCategorical(jnp.zeros((2, 3, 2)), parent_ndims=bad_ndims)
+    with pytest.raises(TypeError, match=match):
+        ConditionalDirichlet(jnp.ones((2, 3, 2)), parent_ndims=bad_ndims)
+    with pytest.raises(TypeError, match=match):
+        ConditionalGaussian(
+            loc=jnp.zeros((2, 3, 2)), chol=jnp.ones((2, 3, 2)), parent_ndims=bad_ndims
+        )
+
+
+def test_a_numpy_integer_parent_ndims_is_taken():
+    table = ConditionalCategorical(jnp.zeros((2, 3, 2)), parent_ndims=np.int64(2))
+    assert table.parent_ndims == 2
+
+
 # --------------------------------------------------------------------- fpi
 
 

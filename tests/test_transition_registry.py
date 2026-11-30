@@ -13,7 +13,9 @@ Design: docs/design/nonlinear-transitions.md N5.
 """
 
 import dataclasses
+import importlib.util
 import json
+from pathlib import Path
 
 import equinox as eqx
 import jax
@@ -169,6 +171,26 @@ def test_a_name_and_a_class_are_registered_once():
     with pytest.raises(ValueError, match=r"Drive is already registered as 'drive.unicycle'"):
         register_transition("other.unicycle", Drive)
     assert registered_transitions() == {"drive.unicycle": Drive}
+
+
+def test_replace_rebinds_a_taken_name():
+    register_transition("drive.unicycle", OlderDrive)
+    with pytest.raises(ValueError, match="already registered"):
+        register_transition("drive.unicycle", Drive)
+    register_transition("drive.unicycle", Drive, replace=True)
+    assert registered_transitions() == {"drive.unicycle": Drive}
+    #  the same class under the same name again, as a second run of the registering module gives
+    register_transition("drive.unicycle", Drive, replace=True)
+    assert registered_transitions() == {"drive.unicycle": Drive}
+
+
+def test_a_second_load_of_the_survey_world_registers_its_new_class():
+    path = Path(__file__).resolve().parents[1] / "examples" / "survey_world.py"
+    for idx in range(2):
+        spec = importlib.util.spec_from_file_location(f"_survey_world_reload_{idx}", path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+    assert registered_transitions()["survey.vehicle"] is mod.VehicleStep
 
 
 def test_only_a_callable_equinox_module_class_registers():

@@ -50,6 +50,17 @@ def _contract_spec(parent_ndims: int) -> str:
     return f"...{subs},{parents}->...{subs[0]}"
 
 
+def _check_parent_ndims(parent_ndims: object) -> None:
+    """Raise unless ``parent_ndims`` is an integer count of at least one parent axis."""
+    if isinstance(parent_ndims, bool) or not isinstance(parent_ndims, int | np.integer):
+        raise TypeError(
+            "parent_ndims must be an int count of parent axes (e.g. parent_ndims=2), "
+            f"not a shape or {type(parent_ndims).__name__}: got {parent_ndims!r}"
+        )
+    if parent_ndims < 1:
+        raise ValueError(f"need parent_ndims >= 1, got {parent_ndims}")
+
+
 def _count_stats(
     num_levels: int, child_obs: Array, parent_probs: tuple[Array, ...], dtype
 ) -> Array:
@@ -141,15 +152,7 @@ class _TabularConditional(Conditional):
         return self._table.shape[self._child_axis]
 
     def _check(self) -> None:
-        if isinstance(self.parent_ndims, bool) or not isinstance(
-            self.parent_ndims, int | np.integer
-        ):
-            raise TypeError(
-                "parent_ndims must be an int count of parent axes (e.g. parent_ndims=2), "
-                f"not a shape or {type(self.parent_ndims).__name__}: got {self.parent_ndims!r}"
-            )
-        if self.parent_ndims < 1:
-            raise ValueError(f"need parent_ndims >= 1, got {self.parent_ndims}")
+        _check_parent_ndims(self.parent_ndims)
         if self._table.ndim < self.parent_ndims + 1:
             raise ValueError(
                 f"table rank {self._table.ndim} < parent_ndims + 1 = {self.parent_ndims + 1}"
@@ -425,8 +428,7 @@ class ConditionalGaussian(Conditional):
     parent_ndims: int = eqx.field(static=True)
 
     def __check_init__(self) -> None:
-        if self.parent_ndims < 1:
-            raise ValueError(f"need parent_ndims >= 1, got {self.parent_ndims}")
+        _check_parent_ndims(self.parent_ndims)
         if self.loc.ndim < self.parent_ndims + 1:
             raise ValueError(
                 f"loc rank {self.loc.ndim} < parent_ndims + 1 = {self.parent_ndims + 1}"
