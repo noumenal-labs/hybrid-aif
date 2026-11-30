@@ -517,6 +517,39 @@ def _qualified(child: str, leaf: Callable[[str], str]) -> str:
     return f"{space}{sep}{leaf(name)}"
 
 
+#: How a number JSON has no token for is written inline.
+_NON_FINITE = {"-inf": -math.inf, "inf": math.inf, "nan": math.nan}
+
+
+def _inline(arr: np.ndarray) -> Any:
+    """``arr`` as a JSON value: a number or nested lists of numbers, an entry that is not finite
+    as its string (``"-inf"``, ``"inf"`` or ``"nan"``)."""
+    values = arr.tolist()
+    if arr.dtype.kind != "f" or np.isfinite(arr).all():
+        return values
+
+    def spelled(node: Any) -> Any:
+        if isinstance(node, list):
+            return [spelled(v) for v in node]
+        if math.isnan(node):
+            return "nan"
+        return node if math.isfinite(node) else ("inf" if node > 0 else "-inf")
+
+    return spelled(values)
+
+
+def _numbers(value: Any) -> Any:
+    """An inline value with its strings read as the numbers they spell; any other string raises
+    :class:`ValueError`."""
+    if isinstance(value, list):
+        return [_numbers(v) for v in value]
+    if isinstance(value, str):
+        if value not in _NON_FINITE:
+            raise ValueError(f"{value!r} is not a number")
+        return _NON_FINITE[value]
+    return value
+
+
 def _constant(arr: np.ndarray) -> bool:
     """Whether every element equals the first (a clamp that a scalar broadcasts to)."""
     first = arr.flat[0]
@@ -562,9 +595,9 @@ class _Writer:
         ref into the arrays file under ``key``."""
         arr = np.asarray(arr)
         if self.mode != "file" and arr.size > 1 and _constant(arr):
-            return arr.flat[0].item()
+            return _inline(arr.flat[0])
         if self.mode == "inline" or (self.mode == "auto" and arr.size <= self.inline_max):
-            return arr.tolist()
+            return _inline(arr)
         full = f"{self.key_prefix}{key}"
         self.arrays[full] = arr
         return {"ref": f"{ARRAYS_FILE}#{full}"}
@@ -1292,7 +1325,7 @@ def _write_components(system: System, params: SystemParams, where: str) -> dict[
                         "does not carry"
                     )
                 logits = habit.logits if isinstance(habit, _dist.Categorical) else habit
-                record["policy_prior"] = np.asarray(logits, np.float64).tolist()
+                record["policy_prior"] = _inline(np.asarray(logits, np.float64))
         out[name] = record
     held = [f for f in _PLANNER_FIELDS if getattr(system, f) is UNSET]
     return {"leaves": out, "coupled": coupled, "unset": held}
@@ -1318,7 +1351,7 @@ def _leaf_parts(
     for name, record in records.items():
         habit = record.get("policy_prior")
         part = PartParams(
-            None if habit is None else as_float(habit),
+            None if habit is None else as_float(_numbers(habit)),
             record.get("precision"),
             {node: as_float(v) for node, v in (record.get("durations") or {}).items()},
             dict((scoring or {}).get(name, {})),
@@ -2131,7 +2164,7 @@ def describe_parameters(
             source = "init"
         elif clamp is not None and not shape:
             try:
-                shape = tuple(int(x) for x in np.shape(np.asarray(clamp, np.float64)))
+                shape = tuple(int(x) for x in np.shape(np.asarray(_numbers(clamp), np.float64)))
             except (TypeError, ValueError) as exc:
                 raise DescriptionError(
                     f"clamps[{address!r}]: the clamp is not a number or a nested list of numbers"
@@ -4218,7 +4251,7 @@ class _Model:
                 )
         else:
             try:
-                arr = np.asarray(clamp, dtype=dtype or _default_dtype())
+                arr = np.asarray(_numbers(clamp), dtype=dtype or _default_dtype())
             except (TypeError, ValueError) as exc:
                 raise self.fail(
                     f"{address}: the clamp is not a number or a nested list of numbers"
@@ -6239,6 +6272,7 @@ def schema() -> dict[str, Any]:
             "clamp": {
                 "anyOf": [
                     {"type": "number"},
+                    {"enum": list(_NON_FINITE)},
                     {"type": "array", "items": {"$ref": "#/$defs/clamp"}},
                     {
                         "type": "object",
@@ -6427,7 +6461,12 @@ def schema() -> dict[str, Any]:
                                         "durations": {"type": "object"},
                                         "policy_prior": {
                                             "type": "array",
-                                            "items": {"type": "number"},
+                                            "items": {
+                                                "anyOf": [
+                                                    {"type": "number"},
+                                                    {"enum": list(_NON_FINITE)},
+                                                ]
+                                            },
                                         },
                                         "recognition": names,
                                     },
@@ -6501,7 +6540,8 @@ def save(
     else:
         document = _with_arrays_file(description.document, None)
         npz_path = None
-    json_path.write_text(json.dumps(document, indent=2) + "\n")
+    text = json.dumps(document, indent=2, allow_nan=False)
+    json_path.write_text(text + "\n", encoding="utf-8")
     return json_path, npz_path
 
 
@@ -6514,7 +6554,7 @@ def load(path: str | pathlib.Path) -> Description:
     json_path = pathlib.Path(path)
     if json_path.suffix != ".json":
         json_path = json_path.with_suffix(".json")
-    document = json.loads(json_path.read_text())
+    document = json.loads(json_path.read_text(encoding="utf-8"))
     arrays: dict[str, np.ndarray] = {}
     if document.get("arrays_file"):
         with np.load(json_path.parent / document["arrays_file"]) as data:
@@ -6553,13 +6593,3 @@ def _prefixed(node: Any, name: str, row: str) -> Any:
 
 def _schema_path() -> pathlib.Path:
     return pathlib.Path(__file__).parent / f"description-{VERSION}.json"
-
-
-if __name__ == "__main__":  # pragma: no cover
-    import sys
-
-    if "--write-schema" in sys.argv:
-        target = _schema_path()
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(json.dumps(schema(), indent=2) + "\n")
-        print(f"wrote {target}")

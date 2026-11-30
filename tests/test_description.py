@@ -1612,6 +1612,34 @@ def test_save_without_refs_writes_one_file(models, tmp_path):
     _assert_same(params, p2)
 
 
+def _refuse_constant(token):
+    raise AssertionError(f"{token} is not JSON")
+
+
+def test_a_saved_document_is_strict_json_with_impossible_entries_as_strings(models, tmp_path):
+    """An impossible entry of an inline log table is written as the string ``"-inf"``, so the
+    file holds no bare ``-Infinity``, and the round trip through it is bitwise."""
+    system, params = models["tmaze"]
+    json_path, _ = save(describe(system, params, arrays="inline"), tmp_path / "tmaze")
+    text = json_path.read_text(encoding="utf-8")
+    assert '"-inf"' in text
+    json.loads(text, parse_constant=_refuse_constant)
+    _, p2 = build(load(json_path).document)
+    _assert_same(params, p2)
+
+
+def test_an_inline_value_reads_pythons_infinity_and_refuses_other_strings(models):
+    system, params = models["tmaze"]
+    document, _ = describe(system, params, arrays="inline")
+    bare = json.loads(json.dumps(document).replace('"-inf"', "-Infinity"))
+    assert bare != document
+    _, p2 = build(bare)
+    _assert_same(params, p2)
+    worded = json.loads(json.dumps(document).replace('"-inf"', '"minus infinity"'))
+    with pytest.raises(DescriptionError, match="not a number or a nested list of numbers"):
+        build(worded)
+
+
 def test_load_nests_a_model_given_by_path(models, tmp_path):
     system, params = models["raif_mountain_car"]
     document, arrays = describe(system, params)

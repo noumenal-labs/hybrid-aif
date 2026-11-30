@@ -319,6 +319,13 @@
           "type": "number"
         },
         {
+          "enum": [
+            "-inf",
+            "inf",
+            "nan"
+          ]
+        },
+        {
           "type": "array",
           "items": {
             "$ref": "#/$defs/clamp"
@@ -1898,7 +1905,18 @@
                   "policy_prior": {
                     "type": "array",
                     "items": {
-                      "type": "number"
+                      "anyOf": [
+                        {
+                          "type": "number"
+                        },
+                        {
+                          "enum": [
+                            "-inf",
+                            "inf",
+                            "nan"
+                          ]
+                        }
+                      ]
                     }
                   },
                   "recognition": {

@@ -102,7 +102,7 @@ A parameter variable is static: one value for the whole run, named in some facto
 
 | domain | values | checked at build |
 |---|---|---|
-| `log_simplex` | normalised log-probabilities along the distribution's axis (`-inf` allowed for an impossible entry) | no NaN; entries ≤ 0; each distribution's exponentials sum to one within 1e-3 |
+| `log_simplex` | normalised log-probabilities along the distribution's axis (`-inf` allowed for an impossible entry, written inline as the string `"-inf"`) | no NaN; entries ≤ 0; each distribution's exponentials sum to one within 1e-3 |
 | `simplex` | probabilities along the distribution's axis (`0` for an impossible entry), lowered to their logs on read | no NaN; entries ≥ 0; each distribution sums to one within 1e-3 (a distribution of zeros, like one of `-inf`, is impossible entries) |
 | `logits` | unnormalised log-probabilities | no NaN |
 | `positive` | strictly positive numbers | > 0 everywhere |
@@ -536,9 +536,10 @@ reads it, and its action node `a_<f>`; any other pair is refused, naming the pai
   build's default dtype (float32, or float64 when the process enables 64-bit), so under 64-bit
   mode a 32-bit model described with inline values is rebuilt with those values in float64, a
   model of mixed precision: write the arrays to the file (`arrays="file"`) or `cast` the built
-  params. `-Infinity` is
-  accepted for an impossible entry of a log table, and a table declared `simplex` (section 2.2)
-  is written as probabilities, `0` for an impossible entry;
+  params. A number JSON has no token for is written as a string, `"-inf"`, `"inf"` or `"nan"`:
+  an impossible entry of a log table is `"-inf"`, so a saved document is strict JSON (Python's
+  bare `-Infinity` is still read). A table declared `simplex` (section 2.2) is written as
+  probabilities, `0` for an impossible entry;
 - **a ref**, `{"ref": "<file>#<key>"}`: the array stored under `<key>` in the arrays file, with its
   own dtype. The document names the file in `arrays_file`; `build(document, arrays=...)` takes
   the file's contents as a mapping from key to array, and a ref whose key is missing is refused
