@@ -289,8 +289,9 @@ class TruncatedGaussian(Distribution):
 
     def variance(self) -> Array:
         """Per-dimension variance, ``(..., dim)`` (the covariance is diagonal); a narrow box's
-        is ``half²·(M₂/M₀ − h²(M₁/M₀)²)``, ``w²/12`` in the uniform limit. Clamped into
-        ``(0, w²/4]`` as a guard."""
+        is ``half²·(M₂/M₀ − h²(M₁/M₀)²)``, ``w²/12`` in the uniform limit. Clamped as a guard:
+        at most ``w²/4``, and at least the smallest normal float where ``w²/4`` allows. A box
+        whose ``w²/4`` underflows has variance 0."""
         _, var_std = self._standard_moments()
         narrow, _, h, _, r1, r2 = self._narrow()
         half = self._half_width()
@@ -304,6 +305,16 @@ class TruncatedGaussian(Distribution):
         """The diagonal covariance as a matrix, ``(..., dim, dim)``."""
         var = self.variance()
         return var[..., :, None] * jnp.eye(self.dim, dtype=var.dtype)
+
+    @property
+    def chol(self) -> Array:
+        """The lower Cholesky factor of the diagonal covariance, ``(..., dim, dim)``: the
+        standard deviations on its diagonal, 0 where the variance is 0."""
+        var = self.variance()
+        positive = var > 0.0
+        #  the square root is taken of 1 where the variance is 0, so its gradient is finite there
+        sd = jnp.where(positive, jnp.sqrt(jnp.where(positive, var, 1.0)), 0.0)
+        return sd[..., :, None] * jnp.eye(self.dim, dtype=sd.dtype)
 
     # ------------------------------------------------------------------ the contract
 

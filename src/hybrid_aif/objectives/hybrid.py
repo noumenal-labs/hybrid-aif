@@ -58,7 +58,6 @@ from hybrid_aif.distributions import (
     MLPConditional,
 )
 from hybrid_aif.distributions.gaussian import sigma_points
-from hybrid_aif.distributions.truncated import TruncatedGaussian
 from hybrid_aif.dtypes import as_float
 from hybrid_aif.factors import (
     LGObservation,
@@ -1258,18 +1257,6 @@ class _LGInputs:
         self.shared = shared
 
 
-def _control_root(v) -> Array:
-    """Square-root factor ``L`` with ``L Lᵀ = Cov(v)``, finite on zero-variance boxes."""
-    if isinstance(v, Gaussian):
-        return v.chol
-    if isinstance(v, TruncatedGaussian):
-        var = v.variance()
-        pos = var > 0.0
-        sd = jnp.where(pos, jnp.sqrt(jnp.where(pos, var, 1.0)), 0.0)
-        return sd[..., :, None] * jnp.eye(v.dim, dtype=sd.dtype)
-    return jnp.linalg.cholesky(v.cov)
-
-
 def _lg_inputs(B_f: LinearGaussianTransition, read, entries: dict[int, object]) -> _LGInputs:
     """Index ``B_f``'s discrete control axes at their levels and gather its ``G u`` input.
 
@@ -1301,7 +1288,7 @@ def _lg_inputs(B_f: LinearGaussianTransition, read, entries: dict[int, object]) 
             for v in values:
                 if is_distribution(v):
                     means.append(v.mean())
-                    roots.append(_control_root(v))
+                    roots.append(v.chol)
                 else:
                     v = as_float(v)
                     means.append(v)
@@ -1469,7 +1456,7 @@ def _nl_inputs(
             levels.append(level)
             controls.append(level)
         elif is_distribution(entry):
-            beliefs.append((at, entry.mean(), _control_root(entry)))
+            beliefs.append((at, entry.mean(), entry.chol))
             controls.append(None)
         else:
             controls.append(as_float(entry))
