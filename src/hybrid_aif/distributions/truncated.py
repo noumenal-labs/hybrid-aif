@@ -178,7 +178,8 @@ def _ndtri_log(log_p: Array) -> Array:
 class TruncatedGaussian(Distribution):
     """A diagonal Gaussian ``N(loc, diag(scale²))`` restricted to ``[low, high]`` (see module).
 
-    Every leaf is ``(..., dim)``; ``low < high`` elementwise.
+    Every leaf is ``(..., dim)``; ``low < high`` elementwise, which concrete bounds are checked
+    for here (a dimension of zero width has no density: a narrow box holds one near a value).
     """
 
     #: The location of the untruncated Gaussian, ``(..., dim)``.
@@ -199,6 +200,12 @@ class TruncatedGaussian(Distribution):
                 "trailing dimension axis"
             )
         self.loc, self.scale, self.low, self.high = (jnp.broadcast_to(a, shape) for a in arrays)
+        inverted = jnp.any(self.low >= self.high)
+        if not isinstance(inverted, jax.core.Tracer) and bool(inverted):
+            raise ValueError(
+                "TruncatedGaussian has low >= high in some dimension: pass low < high in every "
+                "dimension"
+            )
 
     @property
     def batch_shape(self) -> tuple[int, ...]:

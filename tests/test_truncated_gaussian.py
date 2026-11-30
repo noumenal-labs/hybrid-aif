@@ -157,6 +157,16 @@ def test_the_contract():
         TruncatedGaussian(loc=0.0, scale=1.0, low=-1.0, high=1.0)
 
 
+@pytest.mark.parametrize("low, high", [(0.5, 0.5), (1.0, -1.0)])
+def test_a_dimension_of_no_width_is_refused_with_a_sentence(low, high):
+    """Concrete bounds with ``low >= high`` in a dimension raise; traced bounds are not read."""
+    lows, highs = jnp.asarray([low, -1.0]), jnp.asarray([high, 1.0])
+    with pytest.raises(ValueError, match="low >= high in some dimension"):
+        TruncatedGaussian(loc=jnp.zeros(2), scale=1.0, low=lows, high=highs)
+    traced = jax.jit(lambda lo, hi: TruncatedGaussian(jnp.zeros(2), 1.0, lo, hi).mean())
+    assert traced(lows, highs).shape == (2,)
+
+
 def _midpoint_quadrature(loc, scale, low, high, n=400_001):
     """Mean, variance and entropy of one dimension by quadrature about the box's midpoint
     (float64), so a narrow box keeps its digits."""
