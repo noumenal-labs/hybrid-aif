@@ -2,8 +2,12 @@
 # the package declares, then executes the example notebooks (`-m notebook`). The opt-in `-m slow`
 # selection is not run here. The test files are split over four jobs per Python version (a hosted
 # runner takes over an hour for them in one). Run by hand with `tests` set, it runs that
-# selection alone, e.g. `tests/test_factorised_planner.py -k compiled`, under the environment
-# variables given in `env`.
+# selection alone, e.g. `tests/test_factorised_planner.py -k compiled`. Variables given in `env`
+# are set for the tests of either kind of run.
+#
+# XLA_FLAGS switches off the YNNPACK fusion of jaxlib 0.11's CPU backend, under which a compiled
+# program reads uninitialised memory on x86-64 processors without AVX-512 (seen as NaN or wrong
+# policy probabilities from the factorised planner). `env` set to `XLA_FLAGS=` switches it on.
 name: tests
 
 on:
@@ -15,12 +19,15 @@ on:
         required: false
         default: ""
       env:
-        description: "environment for the targeted run, e.g. MALLOC_PERTURB_=165"
+        description: "environment variables for the tests, e.g. MALLOC_PERTURB_=165"
         required: false
         default: ""
 
 permissions:
   contents: read
+
+env:
+  XLA_FLAGS: --xla_cpu_experimental_ynn_fusion_type=
 
 concurrency:
   group: tests-${{ github.ref }}
@@ -54,7 +61,7 @@ jobs:
           ruff format --check .
       - name: Test
         run: |
-          python -m pytest -n auto -q --durations=20 \
+          env ${{ inputs.env }} python -m pytest -n auto -q --durations=20 \
             $(ls tests/test_*.py | awk -v shard=${{ matrix.shard }} 'NR % 4 == shard')
       - name: Execute the example notebooks
         if: ${{ matrix.shard == 0 }}
