@@ -41,7 +41,8 @@ docs = ["sphinx>=7", "sphinx-book-theme>=1.1", "myst-parser>=2"]
 dev = [
     "pytest>=8",
     "pytest-xdist>=3",
-    "ruff>=0.6",
+    # Pinned, with the pre-commit hook's rev: a new ruff can change what passes.
+    "ruff==0.17.3",
     "pre-commit>=3",
     # Parity oracle: discrete-node tests compare against pymdp's JAX Agent directly.
     "inferactively-pymdp>=1.0",
@@ -83,6 +84,10 @@ include = [
 [tool.ruff]
 line-length = 100
 src = ["src", "tests"]
+
+[tool.ruff.format]
+# The code blocks of the docs are laid out by hand.
+exclude = ["*.md"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "W", "UP", "B"]

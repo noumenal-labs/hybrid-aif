@@ -1,0 +1,41 @@
+# Runs the linter and the default test selection on every pull request, on each Python version
+# the package declares, then executes the example notebooks (`-m notebook`). The opt-in `-m slow`
+# selection is not run here.
+name: tests
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - name: Install the package with the dev and demo extras
+        run: python -m pip install -e ".[dev,demo]"
+      - name: Lint
+        run: |
+          ruff check .
+          ruff format --check .
+      - name: Test
+        run: python -m pytest -n auto -q
+      - name: Execute the example notebooks
+        run: python -m pytest -m notebook -q
