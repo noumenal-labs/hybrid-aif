@@ -22,7 +22,7 @@ Design: docs/design/system.md; see docs/composing-systems.md.
 import dataclasses
 import functools
 from collections.abc import Callable, Iterable, Mapping
-from typing import TYPE_CHECKING, Literal, NamedTuple
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple, Self
 
 import equinox as eqx
 import jax
@@ -706,24 +706,7 @@ class Ports(NamedTuple):
     outs: dict[str, tuple[str, int]]
 
 
-class _SystemMeta(type(eqx.Module)):
-    """The System's metaclass: a call that names the nodes with one combined keyword is refused
-    with a sentence naming the keywords that declare the nodes' names."""
-
-    def __call__(cls, *args, **kwargs):
-        if "factor_names" in kwargs:
-            raise TypeError(
-                "System() got the keyword factor_names, which is not a System keyword: the "
-                "nodes' names are declared as state_names= (the state factors', in order) and "
-                "control_names= (the control nodes', in controls order), beside modality_names=. "
-                "A factor_names tuple splits in two: its first len(B_deps) - len(controls) "
-                "entries are state_names, and the control nodes' names after them are "
-                "control_names"
-            )
-        return super().__call__(*args, **kwargs)
-
-
-class System(eqx.Module, metaclass=_SystemMeta):
+class System(eqx.Module):
     """Static structure of a System: discrete, continuous or mixed.
 
     Every field is static; a table with field defaults and meanings is in
@@ -1051,6 +1034,20 @@ class System(eqx.Module, metaclass=_SystemMeta):
     B_control_deps: dataclasses.InitVar[tuple[tuple[int, ...], ...] | None] = eqx.field(
         default=None, kw_only=True
     )
+
+    def __new__(cls, *args: Any, **kwargs: Any) -> Self:
+        """Refuses a call that names the nodes with one combined keyword, with a sentence naming
+        the keywords that declare the nodes' names."""
+        if "factor_names" in kwargs:
+            raise TypeError(
+                "System() got the keyword factor_names, which is not a System keyword: the "
+                "nodes' names are declared as state_names= (the state factors', in order) and "
+                "control_names= (the control nodes', in controls order), beside modality_names=. "
+                "A factor_names tuple splits in two: its first len(B_deps) - len(controls) "
+                "entries are state_names, and the control nodes' names after them are "
+                "control_names"
+            )
+        return super().__new__(cls)
 
     def __post_init__(self, controlled, B_control_deps) -> None:
         """Translate the control sugar into control nodes, and fill in generated names.
