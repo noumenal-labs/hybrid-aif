@@ -1,11 +1,18 @@
 # Runs the linter and the default test selection on every pull request, on each Python version
 # the package declares, then executes the example notebooks (`-m notebook`). The opt-in `-m slow`
-# selection is not run here.
+# selection is not run here. The test files are split over four jobs per Python version (a hosted
+# runner takes over an hour for them in one). Run by hand with `tests` set, it runs that
+# selection alone, e.g. `tests/test_factorised_planner.py -k compiled`.
 name: tests
 
 on:
   pull_request:
   workflow_dispatch:
+    inputs:
+      tests:
+        description: "pytest arguments for a targeted run (empty: the whole suite)"
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -16,8 +23,40 @@ concurrency:
 
 jobs:
   tests:
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.tests == '' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.12", "3.13"]
+        shard: [0, 1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - name: Install the package with the dev and demo extras
+        run: python -m pip install -e ".[dev,demo]"
+      - name: Lint
+        if: ${{ matrix.shard == 0 }}
+        run: |
+          ruff check .
+          ruff format --check .
+      - name: Test
+        run: |
+          python -m pytest -n auto -q --durations=20 \
+            $(ls tests/test_*.py | awk -v shard=${{ matrix.shard }} 'NR % 4 == shard')
+      - name: Execute the example notebooks
+        if: ${{ matrix.shard == 0 }}
+        run: python -m pytest -m notebook -q
+
+  selected:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.tests != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -29,13 +68,9 @@ jobs:
           python-version: ${{ matrix.python-version }}
           cache: pip
           cache-dependency-path: pyproject.toml
-      - name: Install the package with the dev and demo extras
-        run: python -m pip install -e ".[dev,demo]"
-      - name: Lint
-        run: |
-          ruff check .
-          ruff format --check .
-      - name: Test
-        run: python -m pytest -n auto -q
-      - name: Execute the example notebooks
-        run: python -m pytest -m notebook -q
+      - name: Install the package with the dev extra
+        run: python -m pip install -e ".[dev]"
+      - name: Show the processor
+        run: grep -m1 "model name" /proc/cpuinfo && nproc
+      - name: Test the selection
+        run: python -m pytest -q --durations=20 ${{ inputs.tests }}
