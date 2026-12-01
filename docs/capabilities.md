@@ -836,7 +836,7 @@ What the library can do, shipped only. Details: `project-brief.md` (architecture
   (declared reference models, concrete environments, fixtures), with
   the one-way import rule enforced by a test.
 
-4,336 tests (4,327 in the default selection; `-m notebook` and `-m slow`
+4,356 tests (4,347 in the default selection; `-m notebook` and `-m slow`
 are opt-in); ruff-clean; the executed notebooks (`examples/demo.ipynb`,
 `examples/objectives_a_la_carte.ipynb` — one declared T-maze under five
 objectives, `examples/hide_and_seek.ipynb` — a prey and a predator coupled

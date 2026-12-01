@@ -5,6 +5,39 @@ recorded here. An entry says what to change when upgrading, where there is
 anything. What the library can do now is in `docs/capabilities.md`, and the
 decisions behind it are in `docs/design/`.
 
+## 0.25.0 (2026-12-01)
+
+Fixes and hardening from Daniel Ari Friedman (docxology on GitHub): his pull requests 5, 7, 9,
+11, 12 and 13, and the issues he raised (2, 3 and 4).
+
+- Python 3.12 is the oldest supported version (was 3.11), and the tests pass on 3.13. The
+  package ships a `py.typed` marker, so a type checker reads its annotations.
+- `TruncatedGaussian` refuses concrete bounds with `low >= high` in any dimension; such a box
+  has no density, and its entropy, log-density and KL were non-finite without a message. It
+  has a `chol` property, finite (with a finite gradient) for a box so narrow that its variance
+  is 0, where planning with such a belief on a control node gave NaN.
+- The gradient planner's Laplace posterior refuses a curvature too ill-conditioned for its
+  inverse to factor in the model's dtype (from a condition number of about 3e7 in float32),
+  with the condition number in the message. It held NaN.
+- `register_transition(name, cls, replace=True)` replaces a registered class, for a module
+  that is reloaded. `parent_ndims` that is not an integer is refused with a sentence, by the
+  tabular families and `ConditionalGaussian`.
+- `description.save` writes strict JSON: an inline number that is not finite is the string
+  `"-inf"`, `"inf"` or `"nan"`, where Python's bare `-Infinity` stood (which other parsers
+  refuse). `load` reads both, and earlier versions read the strings, so the format stays 0.3.
+  Documents are read and written as UTF-8 on every platform. `python -m
+  hybrid_aif.description --write-schema` runs.
+- Datasets: an HDF5 file or folder with no episode reads as an empty dataset; a
+  `FolderWriter` in `overwrite` mode removes its own index and episode files, not the folder;
+  the readers and `ReaderDataset` are context managers.
+- The store behind `RetraceWarning` holds at most the last 256 traces, so a compiled System
+  can be garbage-collected; a System traced again after its entry was dropped gets no warning
+  for that trace.
+
+Upgrading: use Python 3.12 or later. Give a `TruncatedGaussian` dimension some width where it
+had none (a narrow box pins a value). Code that tolerated a NaN Laplace posterior now gets a
+`ValueError` (eagerly) or a runtime error (under `jit`).
+
 ## 0.24.2 (2026-11-28)
 
 `env_step`'s error messages and docstring call an entry of a level action a position. They
