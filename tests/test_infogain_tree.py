@@ -150,10 +150,11 @@ def _assert_bijection(tree, reference):
 
 
 def _ulps(got, want, name, nulp=4):
-    try:
-        np.testing.assert_array_almost_equal_nulp(got, want, nulp=nulp)
-    except AssertionError as e:
-        raise AssertionError(f"{name}: {e}") from None
+    """``got`` is the recorded ``want`` to ``nulp`` float32 ulps of the value, or of 1 where the
+    value is smaller: a leaf is a difference of entropies of that order, and the recording is
+    one machine's rounding of them."""
+    tol = nulp * float(np.finfo(np.float32).eps)
+    np.testing.assert_allclose(got, want, rtol=tol, atol=tol, err_msg=name)
 
 
 def _assert_g(tree, reference_g, exact=True):

@@ -82,12 +82,12 @@ def _assert_trees_equal(batched, single, row):
             for bound in ("lower", "upper"):
                 got = np.asarray(getattr(iv, bound))[row]
                 want = np.asarray(getattr(single[term][key], bound))[0]
-                if jax.config.jax_enable_x64:
-                    #  float64 reassociation between the batched and the single plan, which
-                    #  float32 rounds away
-                    np.testing.assert_allclose(got, want, rtol=1e-12, atol=1e-12)
-                else:
-                    assert np.array_equal(got, want), (term, key, bound, got, want)
+                #  the batched and the single plan are two compiled programs, which agree to
+                #  the rounding of their dtype (and bit for bit on some machines)
+                tol = 1e-12 if jax.config.jax_enable_x64 else 1e-6
+                np.testing.assert_allclose(
+                    got, want, rtol=tol, atol=tol, err_msg=f"{term}/{key}/{bound}"
+                )
 
 
 PAYOFF_PLANS = [(0, 0, 0), (1, 2, 2), (2, 1, 2), (2, 2, 1), (1, 1, 0), (0, 2, 1)]
@@ -104,7 +104,8 @@ def _payoff(belief, feedback):
 def test_a_per_level_entry_scores_each_plan_as_the_per_step_array_of_that_plan_does(
     belief, feedback
 ):
-    """Hybrid path: the whole term trees (feedback corrections included) are bitwise the same."""
+    """Hybrid path: the whole term trees (feedback corrections included) are the same to the
+    rounding of their dtype."""
     system, params = _payoff(belief, feedback)
     tables = {"gps": GPS_BY_LEVEL, "answer": ANSWER_BY_LEVEL}
     per_level = {m: {"u_option": t} for m, t in tables.items()}

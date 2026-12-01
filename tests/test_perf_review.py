@@ -272,4 +272,6 @@ def test_observe_with_the_encoder_hoisted_matches_the_per_step_scan():
         jax.tree_util.tree_leaves(g_old(filt(core))),
         strict=True,
     ):
-        np.testing.assert_allclose(np.asarray(a), np.asarray(b), rtol=1e-5, atol=1e-6)
+        #  a gradient through six recurrent steps, to float32 rounding at the scale of the
+        #  leaf's largest entries (of order 1)
+        np.testing.assert_allclose(np.asarray(a), np.asarray(b), rtol=1e-5, atol=1e-5)

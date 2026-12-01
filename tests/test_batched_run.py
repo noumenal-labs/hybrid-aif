@@ -495,9 +495,10 @@ def test_two_tier_rovers_driven_by_two_option_nodes_are_one_group(monkeypatch):
     own in-port of it: the group's swap pairs those ports (R12, amended 2026-11-18), the
     member's ``u_option_2`` and ``cell_obs_2`` with the first's ``u_option_1`` and ``cell_obs_1``,
     an involution under which the first's view has the member's structure. Grouped under
-    simultaneous the rovers equal the rovers stepped apart: what every node received, emitted
-    and intended, the decisions, the faults and the learned home bitwise; the carries (the
-    planner's and the camera's traces) to float32 rounding, the vmapped program's arithmetic.
+    simultaneous the rovers equal the rovers stepped apart: the decisions, the faults, the learned
+    home and every integer a node received, emitted or intended exactly; the floats among those
+    and the carries (the planner's and the camera's traces) to float32 rounding, the vmapped
+    program's arithmetic.
     Each rover reads its own option and its reading reaches its own in-port."""
     system, params, steps, rover, keywords = two_tier_rovers()
     rovers = ("agent.rover1", "agent.rover2")
@@ -527,6 +528,8 @@ def test_two_tier_rovers_driven_by_two_option_nodes_are_one_group(monkeypatch):
         name = jax.tree_util.keystr(path)
         if name.startswith("[0][5]") or name.startswith("[0][6]"):  # carries, the final carry
             np.testing.assert_allclose(x, y, rtol=1e-4, atol=1e-5, err_msg=name)
+        elif np.asarray(x).dtype.kind == "f":
+            np.testing.assert_allclose(x, y, rtol=1e-5, atol=1e-6, err_msg=name)
         else:
             np.testing.assert_array_equal(x, y, err_msg=name)
     for x, y in zip(

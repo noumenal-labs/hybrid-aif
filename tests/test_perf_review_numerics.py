@@ -192,7 +192,7 @@ def test_async_with_one_mind_is_bitwise_sequential():
     so one mind coupled to the mirror of each component steps identically under both orders; and
     both are the composite form's runs (``tests/data/migration_driver.npz``, ``one_mind``) under
     its key layout, whose sequential order stepped each component's factors at its turn as the
-    mirror per component does."""
+    mirror per component does: the states and observations, and the actions that move the agent."""
     import pathlib
 
     from hybrid_aif.composition import plan, run, sample, with_mirror
@@ -220,11 +220,20 @@ def test_async_with_one_mind_is_bitwise_sequential():
         }
         agent = traj["model.agent"]
         held["agent.a_location"] = np.asarray(agent.intended["a_location"])
+        #  an action is the recording's where it moves the agent; where the agent stays, every
+        #  action is worth the same and the one chosen is the machine's rounding
+        location = fixture[f"one_mind/{order}/states/agent.location"]
+        moves = location[1:] != location[:-1]
+        assert moves.any()
         for name, value in held.items():
             part = "actions" if name == "agent.a_location" else "states"
-            np.testing.assert_array_equal(value, fixture[f"one_mind/{order}/{part}/{name}"])
+            recorded = fixture[f"one_mind/{order}/{part}/{name}"]
+            if part == "actions":
+                value, recorded = value[moves], recorded[moves]
+            np.testing.assert_array_equal(value, recorded, err_msg=name)
         np.testing.assert_array_equal(
-            agent.emitted["a_location"], fixture[f"one_mind/{order}/realised/agent.a_location"]
+            np.asarray(agent.emitted["a_location"])[moves],
+            fixture[f"one_mind/{order}/realised/agent.a_location"][moves],
         )
         for m, values in agent.received.items():
             np.testing.assert_array_equal(

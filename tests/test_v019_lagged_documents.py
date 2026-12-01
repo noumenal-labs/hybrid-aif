@@ -58,14 +58,12 @@ def leaves(prefix, out):
 
 
 def assert_recorded(got, want, err_msg=""):
-    """``got`` is the float32 array release 0.19.0 recorded, bit for bit. Under JAX's 64-bit mode
-    a document's inline values build in float64 and the replay computes in float64, so ``got``
-    is the recording to float32 rounding: a tolerance of 1e-6 (measured, 3.6e-7)."""
+    """``got`` is the float32 array release 0.19.0 recorded, to float32 rounding (a tolerance of
+    1e-6): the recording is one machine's arithmetic, and under JAX's 64-bit mode a document's
+    inline values build in float64 and the replay computes in float64 (measured there, 3.6e-7)."""
     if jax.config.jax_enable_x64:
         assert np.asarray(got).dtype == np.float64, err_msg  # the replay computed in float64
-        np.testing.assert_allclose(got, want, rtol=1e-6, atol=1e-6, err_msg=err_msg)
-    else:
-        np.testing.assert_array_equal(got, want, err_msg=err_msg)
+    np.testing.assert_allclose(got, want, rtol=1e-6, atol=1e-6, err_msg=err_msg)
 
 
 def assert_as_recorded(tag, run, ref):

@@ -12,7 +12,6 @@ feeds, reproduces every number bit for bit.
 import functools
 from pathlib import Path
 
-import jax
 import jax.numpy as jnp
 import numpy as np
 
@@ -146,14 +145,11 @@ def test_replay_feeds_the_emissions_it_realises_and_records_them():
     system, params = model()
     xs, kinds = trace(5)
     out = replay(system, params, {"obs_x": xs, "obs_kind": kinds}, {}, metrics=False)
-    if jax.config.jax_enable_x64:
-        #  float32 arrays throughout, but the Python constants in the program are taken in
-        #  float64 under 64-bit mode before they meet one, and the replay differs from the
-        #  recording by up to an ulp of float32 at the last tick
-        assert out.beliefs["kind"].probs.dtype == jnp.float32
-        same = functools.partial(np.testing.assert_allclose, rtol=1e-6, atol=1e-7)
-    else:
-        same = np.testing.assert_array_equal
+    #  the recording is one machine's float32 arithmetic: another machine, or 64-bit mode (which
+    #  takes the program's Python constants in float64 before they meet a float32 array), gives
+    #  it to float32 rounding
+    assert out.beliefs["kind"].probs.dtype == jnp.float32
+    same = functools.partial(np.testing.assert_allclose, rtol=1e-6, atol=1e-7)
     same(np.asarray(out.beliefs["x"].loc), FIXTURE["replay_x_loc"])
     same(np.asarray(out.beliefs["kind"].probs), FIXTURE["replay_kind_probs"])
     same(np.asarray(out.free_energy), FIXTURE["replay_free_energy"])

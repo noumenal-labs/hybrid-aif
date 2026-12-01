@@ -299,6 +299,18 @@ def test_the_coupled_scheduler_against_the_product(survey):
     assert gaps[1.0] > 1e-5  # coupled: the gap is not zero
 
 
+def test_the_compiled_plan_is_the_eager_plan(survey):
+    """The two-rover scheduler at ``gamma`` 1 (log-probabilities down to -21): the compiled
+    face's ``q_pi`` is the eager face's to float32 rounding (measured 6.2e-6 on the
+    log-probabilities, 2026-12-01; pinned at 1e-4), so the compiled program computes what the
+    planner's arithmetic does."""
+    ss, sm = survey
+    system, params, beliefs = two_rovers(ss, sm, 1.0)
+    eager, _ = system.infer_policies(params, beliefs)
+    compiled, _ = system.compiled().infer_policies(params, beliefs)
+    np.testing.assert_allclose(compiled.log_probs, eager.log_probs, rtol=0, atol=1e-4)
+
+
 def test_the_sweeps_move_and_settle(survey):
     """On the coupled case at ``gamma`` 1, the movement (the largest change of a marginal in the
     last sweep) of one, two and three sweeps, measured 2026-11-18: 0.395, 9.0e-4, 8.9e-8 at five

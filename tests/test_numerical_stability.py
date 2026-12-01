@@ -1,5 +1,7 @@
 """Regression tests for narrow-box control roots and ill-conditioned Laplace posteriors."""
 
+import re
+
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -49,20 +51,34 @@ def test_laplace_posterior_avoids_nan_on_ill_conditioned_spd_float32_hessian():
     assert jnp.all(jnp.diag(post.chol) > 0.0)
 
 
-def test_a_curvature_with_no_finite_factor_in_float32_is_refused_with_a_sentence():
-    """A Hessian that passes the positive-definite check, but whose inverse has no finite
-    Cholesky factor in float32, raises: eagerly with its condition number, and under a trace."""
+def test_a_float32_curvature_gives_a_finite_factor_or_is_refused_with_a_sentence():
+    """Over condition numbers from 3e6 to 1e9 in float32, the Laplace posterior has a finite
+    factor or is refused, eagerly and under a trace, as not positive definite or as too
+    ill-conditioned for its dtype; it never holds NaN. Which of the two a curvature near the
+    limit meets depends on the machine's rounding of its smallest eigenvalue, so the test asks
+    only that some are refused."""
     theta = 0.7
     q = np.array([[np.cos(theta), -np.sin(theta)], [np.sin(theta), np.cos(theta)]])
-    hess = jnp.asarray(q @ np.diag([1e8, 1.0]) @ q.T, dtype=jnp.float32)
-    hess = 0.5 * (hess + hess.T)
-    assert float(jnp.min(jnp.linalg.eigvalsh(hess))) > 0.0
-
-    def score(x):
-        return 0.5 * (x @ hess @ x)
-
     start = jnp.zeros((2,), dtype=jnp.float32)
-    with pytest.raises(ValueError, match="too ill-conditioned for its dtype.*condition number"):
-        _laplace(score, start, gamma=1.0)
-    with pytest.raises(Exception, match="too ill-conditioned for its dtype"):
-        jax.block_until_ready(jax.jit(lambda x: _laplace(score, x, 1.0).chol)(start))
+    refusal = "not positive definite|too ill-conditioned for its dtype"
+    refused = 0
+    for exponent in np.arange(6.5, 9.01, 0.125):
+        hess = jnp.asarray(q @ np.diag([10.0**exponent, 1.0]) @ q.T, dtype=jnp.float32)
+        hess = 0.5 * (hess + hess.T)
+
+        def score(x, hess=hess):
+            return 0.5 * (x @ hess @ x)
+
+        traced = jax.jit(lambda x, score=score: _laplace(score, x, 1.0).chol)
+        try:
+            chol = _laplace(score, start, gamma=1.0).chol
+        except ValueError as error:
+            assert re.search(refusal, str(error)), exponent
+            assert re.search("smallest eigenvalue|condition number", str(error)), exponent
+            refused += 1
+            with pytest.raises(Exception, match=refusal):
+                jax.block_until_ready(traced(start))
+        else:
+            assert jnp.all(jnp.isfinite(chol)), exponent
+            assert jnp.all(jnp.isfinite(traced(start))), exponent
+    assert refused

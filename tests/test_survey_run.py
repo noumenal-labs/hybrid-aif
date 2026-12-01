@@ -162,7 +162,10 @@ def test_the_survey_runs_match_the_regression_pin(runs, case):
     array, a float32 rounding apart from the recording's: measured, 15 of 135 one-level values and
     83 of 844 two-level ones differ, by at most 1.0e-5 absolute and 2.1e-5 relative (both an
     element of a plan the gradient planner descends to over 40 steps), so the relative tolerance
-    there is 5e-5."""
+    there is 5e-5. The pin is one machine's rounding: on another (x86-64 where the pin is
+    arm64's; measured 2026-12-01) 18 of the 1,085 two-level values differ, by at most 2.7e-4
+    absolute, all elements of those plans or a risk scored on them, so the absolute tolerance is
+    5e-4; the integers (the decisions) are the pin's exactly."""
     got = flatten(runs[case], case)
     fixture = np.load(FIXTURE)
     want = {k: fixture[k] for k in fixture.files if k.split("/", 1)[0] == case}
@@ -171,7 +174,7 @@ def test_the_survey_runs_match_the_regression_pin(runs, case):
     for k, v in want.items():
         assert got[k].dtype == v.dtype, k
         if v.dtype.kind == "f":
-            np.testing.assert_allclose(got[k], v, rtol=rtol, atol=1e-6, err_msg=k)
+            np.testing.assert_allclose(got[k], v, rtol=rtol, atol=5e-4, err_msg=k)
         else:
             np.testing.assert_array_equal(got[k], v, err_msg=k)
 
