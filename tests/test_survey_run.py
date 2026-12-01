@@ -544,21 +544,20 @@ def test_the_heading_is_a_state_turns_by_the_command_alone_and_holds_at_rest():
     assert np.hypot(*(spin[3, :2] - spin[0, :2])) < 0.05
 
 
-@pytest.mark.xfail(
-    reason="the fix-only position belief is overconfident in the first ticks: coverage 0.675 "
-    "against the 0.7 this test asks, with any planner; the true position leaves the 2-sigma "
-    "ellipse on ticks 9 to 25. A defect of the model without its camera, not of the test.",
-    strict=False,
-)
 def test_the_rover_s_position_belief_is_calibrated_without_the_camera():
+    """Over 32 seeds of the rover alone, the camera off, the true position lies inside the
+    belief's 2-sigma ellipse on about the nominal share of ticks (0.865), and the true heading
+    within 2 sd of the believed one (0.954). One 40-tick run's ellipse share has an sd of about
+    0.11 (a filter's errors persist from tick to tick), so the mean over 32 has one of 0.02; the
+    floor is three of those below nominal."""
     module = example("survey_run")
     setting = dict(next(s for s in module.settings_grid_l2() if s["id"] == "one-level"))
     setting.update(grid=GRID, camera=False)
-    rows = module.run_setting(setting, 40, None, STEPS, STARTS)["ticks"]
-    cal = module.position_calibration(rows)
-    assert not cal["lost"]
-    assert cal["ellipse_coverage"] >= 0.7  # 0.865 nominal for a 2-sigma ellipse
-    assert cal["heading_coverage"] >= 0.8  # 0.954 nominal for 2 sd of the heading
+    runs = module.run_setting(setting, 40, None, STEPS, STARTS, replicas=32)
+    cals = [module.position_calibration(r["ticks"]) for r in runs]
+    assert not any(cal["lost"] for cal in cals)
+    assert np.mean([cal["ellipse_coverage"] for cal in cals]) >= 0.8
+    assert np.mean([cal["heading_coverage"] for cal in cals]) >= 0.9
 
 
 def test_the_rover_alone_drives_forward_under_its_planner_and_stays_calibrated():
