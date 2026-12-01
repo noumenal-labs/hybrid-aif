@@ -609,7 +609,9 @@ def test_a_wildcard_state_selector_finds_the_code_and_skips_the_carry():
 def test_predicted_reward_decodes_the_declared_reward_head():
     """Their ``r_τ``: group-1 material read directly (the ``symlog_disc`` head the
     System already declares), decoded by ``symexp`` of the expected bin. No target
-    distribution, hence no lattice coordinate and no ``utility``/``risk`` pair."""
+    distribution, hence no lattice coordinate and no ``utility``/``risk`` pair. The sum is near
+    zero here (under 1e-6 in magnitude), where the two float32 computations differ by rounding,
+    so the comparison carries an absolute tolerance too."""
     system, params, _ = agent(terms=("predicted_reward:obs:reward",), epistemic=False)
     beliefs, policies, tree = _plan_and_tree(system, params)
     rolled = system.predict_beliefs(params, beliefs, policies[0])
@@ -619,7 +621,7 @@ def test_predicted_reward_decodes_the_declared_reward_head():
         for qs in rolled
     )
     assert float(np.asarray(tree["predicted_reward"]["reward"].midpoint)[0]) == pytest.approx(
-        wanted, rel=1e-5
+        wanted, rel=1e-5, abs=1e-5
     )
 
 

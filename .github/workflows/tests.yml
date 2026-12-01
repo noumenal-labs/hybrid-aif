@@ -2,7 +2,8 @@
 # the package declares, then executes the example notebooks (`-m notebook`). The opt-in `-m slow`
 # selection is not run here. The test files are split over four jobs per Python version (a hosted
 # runner takes over an hour for them in one). Run by hand with `tests` set, it runs that
-# selection alone, e.g. `tests/test_factorised_planner.py -k compiled`.
+# selection alone, e.g. `tests/test_factorised_planner.py -k compiled`, under the environment
+# variables given in `env`.
 name: tests
 
 on:
@@ -11,6 +12,10 @@ on:
     inputs:
       tests:
         description: "pytest arguments for a targeted run (empty: the whole suite)"
+        required: false
+        default: ""
+      env:
+        description: "environment for the targeted run, e.g. MALLOC_PERTURB_=165"
         required: false
         default: ""
 
@@ -40,6 +45,8 @@ jobs:
           cache-dependency-path: pyproject.toml
       - name: Install the package with the dev and demo extras
         run: python -m pip install -e ".[dev,demo]"
+      - name: Show the processor
+        run: grep -m1 "model name" /proc/cpuinfo && nproc
       - name: Lint
         if: ${{ matrix.shard == 0 }}
         run: |
@@ -73,4 +80,4 @@ jobs:
       - name: Show the processor
         run: grep -m1 "model name" /proc/cpuinfo && nproc
       - name: Test the selection
-        run: python -m pytest -q --durations=20 ${{ inputs.tests }}
+        run: env ${{ inputs.env }} python -m pytest -q --durations=20 ${{ inputs.tests }}
