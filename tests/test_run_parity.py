@@ -55,6 +55,7 @@ from hybrid_aif.distributions import Categorical, ConditionalDirichlet
 from hybrid_aif.dtypes import cast
 from hybrid_aif.system import keyed
 from hybrid_aif.system.mirror import mirror
+from tests.recorded import assert_as_recorded
 from tests.test_action_nodes import KERNEL, pusher
 from tests.test_couple import KERNEL5
 from tests.test_merge import OBSERVATION_BINDINGS, agent_and_world
@@ -185,7 +186,7 @@ def idle(system, key, obs, carry, params):
 
 def same(got, name):
     want = REPINNED[name] if name in REPINNED.files else FIXTURE[name]
-    np.testing.assert_array_equal(np.asarray(got), want, err_msg=name)
+    assert_as_recorded(got, want, err_msg=name)
 
 
 def states(trajectory, factor, node="world"):

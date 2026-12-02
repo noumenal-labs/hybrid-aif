@@ -234,11 +234,13 @@ def test_the_default_draws_are_the_recorded_float32_weights():
     with jax.enable_x64(False):
         for name, value in draws(None).items():
             assert value.dtype == F32, name
-            np.testing.assert_allclose(np.asarray(value), recorded[name], rtol=0, atol=1e-9)
+            #  the recording is jax 0.11.2's rounding; 0.12.1 differs by 3.4e-7 relative
+            np.testing.assert_allclose(np.asarray(value), recorded[name], rtol=2e-6, atol=1e-7)
     with jax.enable_x64(True):
         for name, value in draws(jnp.float32).items():
             assert value.dtype == F32, name
-            np.testing.assert_allclose(np.asarray(value), recorded[name], rtol=0, atol=1e-9)
+            #  the recording is jax 0.11.2's rounding; 0.12.1 differs by 3.4e-7 relative
+            np.testing.assert_allclose(np.asarray(value), recorded[name], rtol=2e-6, atol=1e-7)
         for name, value in draws(None).items():
             assert value.dtype == F64, name
             assert not np.allclose(np.asarray(value), recorded[name], atol=1e-3), name

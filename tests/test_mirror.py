@@ -40,11 +40,11 @@ DATA = Path(__file__).parent / "data"
 
 @pytest.mark.parametrize("name", sorted(mirror_cases.cases()))
 def test_as_env_over_the_mirror_reproduces_the_recorded_forward_samples(name):
-    """Bitwise, the neural case apart: its float32 networks give the recording to four float32
-    ulps of the largest recorded value, since the recording is one machine's rounding of them
-    (measured on another: 2.4e-7 on the readings, two ulps there) and they compile differently
-    under JAX's 64-bit mode (measured: 3.6e-7 on the readings, 1.5 ulps there, and 2.4e-7 on the
-    state)."""
+    """Integers exactly, floats to four float32 ulps of the largest recorded value: the recording
+    is one machine's and one jax release's rounding (measured on another machine: 2.4e-7 on the
+    neural case's readings, two ulps there; under jax 0.12.1 against the 0.11.2 recording:
+    1.2e-7 on the switching case), and the neural case compiles differently under JAX's 64-bit
+    mode (measured: 3.6e-7 on the readings, 1.5 ulps there, and 2.4e-7 on the state)."""
     case = mirror_cases.cases()[name]
     #  the recordings are float32 draws; under JAX's 64-bit mode the cases are cast to float32
     #  (as_recorded asserts every float leaf is), whose draws are the recorded stream
@@ -52,11 +52,10 @@ def test_as_env_over_the_mirror_reproduces_the_recorded_forward_samples(name):
     got = mirror_cases.record(env, params, case.states)
     want = np.load(DATA / f"as_env_{name}.npz")
     assert {k.replace("/", "__") for k in got} == set(want.files)
-    by_ulp = name == "mlp"
     for key, value in got.items():
         recorded = want[key.replace("/", "__")]
         assert value.shape == recorded.shape, key
-        if by_ulp and np.issubdtype(recorded.dtype, np.floating):
+        if np.issubdtype(recorded.dtype, np.floating):
             assert value.dtype == recorded.dtype == np.float32, key
             ulp = float(np.spacing(np.abs(recorded).max()))  # at the largest recorded value
             np.testing.assert_allclose(value, recorded, rtol=0, atol=4 * ulp, err_msg=key)

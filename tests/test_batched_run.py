@@ -443,8 +443,9 @@ def two_rovers():
 def test_two_survey_rovers_sharing_their_field_grouped_equal_the_ungrouped_run():
     """The survey rover twice, its field one variable both learn: the rovers grouped (one
     vmapped call of the gradient planner over both) equal the rovers stepped apart under
-    simultaneous, to float32 rounding (the batched program's arithmetic), and the field learned
-    from both rovers' counts is the same."""
+    simultaneous, to float32 rounding (the batched program's arithmetic) as the planner's
+    descent carries it (measured on a speed, jax 0.12.1: 2.2e-4 relative; pinned at 1e-3), and
+    the field learned from both rovers' counts is the same."""
     system, params, rover, world = two_rovers()
     worlds = {"w1": world, "w2": world}
     apart = run(system, params, 3, KEY, {"agent.r1": rover, "agent.r2": rover, **worlds})
@@ -452,7 +453,7 @@ def test_two_survey_rovers_sharing_their_field_grouped_equal_the_ungrouped_run()
     for (path, x), (_, y) in zip(record_of(apart, False), record_of(group, False), strict=True):
         name = jax.tree_util.keystr(path)
         if np.asarray(x).dtype.kind == "f":
-            np.testing.assert_allclose(x, y, rtol=1e-4, atol=1e-5, err_msg=name)
+            np.testing.assert_allclose(x, y, rtol=1e-3, atol=1e-4, err_msg=name)
         else:
             np.testing.assert_array_equal(x, y, err_msg=name)
     np.testing.assert_allclose(
@@ -498,7 +499,8 @@ def test_two_tier_rovers_driven_by_two_option_nodes_are_one_group(monkeypatch):
     simultaneous the rovers equal the rovers stepped apart: the decisions, the faults, the learned
     home and every integer a node received, emitted or intended exactly; the floats among those
     and the carries (the planner's and the camera's traces) to float32 rounding, the vmapped
-    program's arithmetic.
+    program's arithmetic, as the planner's descent carries it (measured on a plan entry, jax
+    0.12.1: 3.5e-4 relative; pinned at 1e-3).
     Each rover reads its own option and its reading reaches its own in-port."""
     system, params, steps, rover, keywords = two_tier_rovers()
     rovers = ("agent.rover1", "agent.rover2")
@@ -527,7 +529,7 @@ def test_two_tier_rovers_driven_by_two_option_nodes_are_one_group(monkeypatch):
     for (path, x), (_, y) in zip(record_of(apart), record_of(group), strict=True):
         name = jax.tree_util.keystr(path)
         if name.startswith("[0][5]") or name.startswith("[0][6]"):  # carries, the final carry
-            np.testing.assert_allclose(x, y, rtol=1e-4, atol=1e-5, err_msg=name)
+            np.testing.assert_allclose(x, y, rtol=1e-3, atol=1e-4, err_msg=name)
         elif np.asarray(x).dtype.kind == "f":
             np.testing.assert_allclose(x, y, rtol=1e-5, atol=1e-6, err_msg=name)
         else:

@@ -304,6 +304,9 @@ UNBOUND = [
 ]
 #: Models in which some coordinate with a nonzero first moment falls below the floor at some step.
 BOUND = ["unicycle", "noise_map_point_mass", "detour_posterior"]
+#: Of those, the ones in which whether it does turns on the rounding of the jax release (the
+#: noise-map point mass bound under jax 0.11 and does not under 0.12.1).
+MARGINAL = {"noise_map_point_mass"}
 
 
 @pytest.mark.parametrize("name", UNBOUND)
@@ -334,8 +337,10 @@ def test_the_descent_is_the_previous_rule_bitwise_until_the_floor_first_binds(na
         assert c.ctx.continuous_controls.low.dtype == jnp.float32
     old = reference_descent(c.ctx, "old", c.steps, c.init)
     new = reference_descent(c.ctx, "new", c.steps, c.init)
-    assert new.binding.any(), "listed as bound: move it to UNBOUND if the floor never binds"
-    first = int(np.argmax(new.binding))
+    if name not in MARGINAL:
+        assert new.binding.any(), "listed as bound: move it to UNBOUND if the floor never binds"
+    #  where it never binds, the whole descent is the previous rule's
+    first = int(np.argmax(new.binding)) if new.binding.any() else len(new.binding) - 1
     np.testing.assert_array_equal(new.plans[: first + 1], old.plans[: first + 1])
     np.testing.assert_array_equal(new.trace[: first + 1], old.trace[: first + 1])
 

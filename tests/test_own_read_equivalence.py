@@ -28,6 +28,7 @@ from hybrid_aif import (
     replay,
 )
 from hybrid_aif.distributions import ConditionalGaussian
+from tests.recorded import assert_as_recorded
 
 FIXTURE = np.load(Path(__file__).parent / "data" / "own_read_datum.npz")
 GRID = Grid(shape=(2, 2), low=-2.0, high=2.0)
@@ -119,7 +120,7 @@ def test_the_emissions_equal_the_data_taken_from_the_carry():
         ("datum_cell_mode", "cell_largest"),
         ("datum_cell_stats", "cell_mass"),
     ):
-        np.testing.assert_array_equal(np.asarray(emitted[variable]), FIXTURE[name], err_msg=name)
+        assert_as_recorded(emitted[variable], FIXTURE[name], err_msg=name)
 
 
 def test_the_posterior_with_the_supplied_data_equals_the_one_from_the_carry():

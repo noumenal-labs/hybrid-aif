@@ -5,6 +5,30 @@ recorded here. An entry says what to change when upgrading, where there is
 anything. What the library can do now is in `docs/capabilities.md`, and the
 decisions behind it are in `docs/design/`.
 
+## 0.26.0 (2026-12-02)
+
+- jax 0.12.1 is the oldest supported version (was 0.11; the requirement is `jax>=0.12.1,<0.13`).
+  The CPU backend of jaxlib 0.11 and 0.12.0 fuses groups of array operations (its YNNPACK
+  fusion), and some fused groups compute a wrong result under `jit`: a finite, plausible
+  number, or NaN. Eager execution is correct. The case we met is jax issue 41414, a contraction
+  (a matrix product, an `einsum`) with a broadcast operand next to a reduction (a sum, a max);
+  `vmap` makes such broadcasts without the code saying so. Which array shapes go wrong depends
+  on the processor: under jax 0.11.2 the factorised planner's compiled plan held NaN on an AMD
+  EPYC 7763 and was correct on the other processors we ran it on, while the issue's own
+  three-line program is wrong on Apple Silicon too. jaxlib 0.12.1 fixes it.
+- The factorised planner averages a table over the other node's marginal by one contraction
+  (was a product then a sum, the form the fault above met).
+- A type checker reads the keywords of a `System(...)` call; every one was reported as no
+  parameter.
+- The tests run on Linux x86-64 as on macOS arm64, under Python 3.12 and 3.13.
+
+Upgrading: install jax 0.12.1 or later. Results change within float32 rounding (up to 2e-7
+absolute in the values the tests record); a gradient plan can amplify that to a few parts in
+ten thousand. Other fusion faults are reported upstream (jax issues 41335 and 42549, xla
+issues 49836 and 49837): where a compiled result is in doubt, setting
+`XLA_FLAGS=--xla_cpu_experimental_ynn_fusion_type=` before the first jax computation of the
+process switches the fusion off, and a result that changes with it points at the backend.
+
 ## 0.25.0 (2026-12-01)
 
 Fixes and hardening from Daniel Ari Friedman (docxology on GitHub): his pull requests 5, 7, 9,

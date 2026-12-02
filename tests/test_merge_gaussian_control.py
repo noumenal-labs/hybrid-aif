@@ -27,6 +27,7 @@ from hybrid_aif.controls import Box
 from hybrid_aif.distributions import MixtureGaussian
 from hybrid_aif.factors import LinearGaussianTransition
 from hybrid_aif.system import System, SystemParams
+from tests.recorded import assert_as_recorded
 
 KEY = jax.random.PRNGKey(0)
 OPTIONS = 2
@@ -335,15 +336,11 @@ def test_a_continuous_action_runs_against_the_mirror(order):
     assert traj["model.c"].intended["push"].shape == (3, 2)
     np.testing.assert_allclose(traj["model.c"].emitted["push"], 0.5)
     fixture = np.load(pathlib.Path(__file__).parent / "data" / "migration_driver.npz")
-    np.testing.assert_array_equal(
-        traj["model.c"].emitted["push"], fixture[f"float/{order}/realised/c.push"]
-    )
-    np.testing.assert_array_equal(
-        traj["model.c"].intended["push"], fixture[f"float/{order}/actions/c.push"]
-    )
+    assert_as_recorded(traj["model.c"].emitted["push"], fixture[f"float/{order}/realised/c.push"])
+    assert_as_recorded(traj["model.c"].intended["push"], fixture[f"float/{order}/actions/c.push"])
     if order == "simultaneous":
-        np.testing.assert_array_equal(_x(traj), fixture[f"float/{order}/states/c.x"])
-        np.testing.assert_array_equal(
+        assert_as_recorded(_x(traj), fixture[f"float/{order}/states/c.x"])
+        assert_as_recorded(
             traj["model.c"].received["fix"], fixture[f"float/{order}/observations/c.fix"]
         )
 

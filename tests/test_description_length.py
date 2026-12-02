@@ -492,7 +492,8 @@ def test_the_posterior_link_reads_a_prior_beside_the_params():
         q = H.Dirichlet(concentration=now.concentration[:, j])
         p = H.Dirichlet(concentration=before.concentration[:, j])
         want += float(q.kl_to(p).lower)
-    assert link.posterior == pytest.approx(want, rel=1e-5)
+    #  two float32 sums of log-gamma differences: they agree to 2.4e-5 under jax 0.12.1
+    assert link.posterior == pytest.approx(want, rel=1e-4)
     assert link.prior == pytest.approx(
         dirichlet_prior_link(np.moveaxis(np.asarray(now.concentration), 0, -1))
     )

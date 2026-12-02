@@ -52,6 +52,7 @@ from hybrid_aif.distributions import ConditionalGaussian
 from hybrid_aif.reads import Emission
 from hybrid_aif.system.emissions import identity, indicator
 from tests.host_log import unflagged
+from tests.recorded import assert_as_recorded
 
 GRID = Grid(shape=(2, 2), low=0.0, high=2.0)
 CELLS = GRID.n_cells
@@ -224,9 +225,9 @@ def _datum(round_):
 def test_the_reads_are_what_the_composite_form_recorded_under_its_key_layout(
     case, realise, ticks, key
 ):
-    """The datum the mission read each round and the rover's true position, bit for bit against
-    the composite form of ``run`` on the same composite (the world was the composite's own model
-    run forward; here it is the mirror, stepped by ``sample()``)."""
+    """The datum the mission read each round, exactly, and the rover's true position, to float32
+    rounding, against the composite form of ``run`` on the same composite (the world was the
+    composite's own model run forward; here it is the mirror, stepped by ``sample()``)."""
     from tests.test_run_parity import _run_old_keys
 
     fixture = np.load(FIXTURE)
@@ -235,7 +236,7 @@ def test_the_reads_are_what_the_composite_form_recorded_under_its_key_layout(
     data = [-1 if _datum(r) is None else int(_datum(r)) for r in rounds]
     np.testing.assert_array_equal(data, fixture[f"sibling/{case}/datum"])
     x = np.stack([np.asarray(c["world.rover.x"]) for c in traj["world"].carries])
-    np.testing.assert_array_equal(x, fixture[f"sibling/{case}/rover.x"])
+    assert_as_recorded(x, fixture[f"sibling/{case}/rover.x"])
 
 
 def _mass(round_):

@@ -44,14 +44,12 @@ Status: see `CHANGELOG.md` as well as the supporting docs in `/docs`:
 
 ```bash
 uv venv && uv pip install -e ".[dev]"   # or: pip install -e ".[dev]"
-.venv/bin/python -m pytest              # 3,800+ tests
+.venv/bin/python -m pytest              # 4,300+ tests
 ```
 
-Requires jax>=0.11, equinox>=0.13.8, numpy>=2.0 (older JAX minor versions break
-mixture KL paths; the floors are load-bearing).
-
-jax 0.11 can miscompute on CPU under `jit` (an upstream fault, fixed in jax 0.12.1); see
-Platform notes in [`docs/capabilities.md`](docs/capabilities.md#platform-notes).
+Requires jax>=0.12.1, equinox>=0.13.8, numpy>=2.0 (the floors are load-bearing: older JAX
+minor versions break mixture KL paths, and jax before 0.12.1 can miscompute on CPU under
+`jit`: [jax issue 41414](https://github.com/jax-ml/jax/issues/41414)).
 
 ## Seed ideas
 

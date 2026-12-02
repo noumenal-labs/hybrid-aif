@@ -37,6 +37,7 @@ from hybrid_aif.distributions import ConditionalGaussian, Gaussian
 from hybrid_aif.factors import LinearGaussianObservation, LinearGaussianTransition
 from hybrid_aif.system import System, SystemParams
 from hybrid_aif.system.mirror import mirror
+from tests.recorded import assert_as_recorded
 from tests.test_action_nodes import KERNEL, pusher
 from tests.test_emissions import world as emitting_world
 from tests.test_merge import OBSERVATION_BINDINGS, agent_and_world
@@ -98,7 +99,7 @@ FIXTURE = np.load(pathlib.Path(__file__).parent / "data" / "migration_couple.npz
 
 
 def same(got, name):
-    np.testing.assert_array_equal(np.asarray(got), FIXTURE[name], err_msg=name)
+    assert_as_recorded(got, FIXTURE[name], err_msg=name)
 
 
 def _zoo_closed(kernel):
