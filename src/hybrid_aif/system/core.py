@@ -456,26 +456,12 @@ class SystemParams(eqx.Module):
     #: own; a composite node holds none. Design: engine-consolidation.md.
     parts: dict[str, PartParams] = eqx.field(default_factory=dict)
 
-    def __init__(self, *args, **kwargs):
-        fields = [f for f in dataclasses.fields(self) if f.init]
-        if len(args) > len(fields):
-            raise TypeError(f"SystemParams takes at most {len(fields)} positional arguments")
-        values = dict(zip((f.name for f in fields), args, strict=False))
-        for key, value in kwargs.items():
-            if key in values or key not in {f.name for f in fields}:
-                raise TypeError(f"SystemParams got an unexpected or repeated argument {key!r}")
-            values[key] = value
-        _refuse_aliases(values)
-        for f in fields:  # the field converters run after this, as they do for a generated init
-            if f.name in values:
-                value = values[f.name]
-            elif f.default is not dataclasses.MISSING:
-                value = f.default
-            elif f.default_factory is not dataclasses.MISSING:
-                value = f.default_factory()
-            else:
-                raise TypeError(f"SystemParams is missing the argument {f.name!r}")
-            setattr(self, f.name, value)
+    def __new__(cls, *args: Any, **kwargs: Any) -> Self:
+        """Refuses one learnable declaration object held under two names (:func:`_refuse_aliases`),
+        read from the arguments as given, before the field converters rebuild them."""
+        names = (f.name for f in dataclasses.fields(cls) if f.init)
+        _refuse_aliases({**dict(zip(names, args, strict=False)), **kwargs})
+        return super().__new__(cls)
 
     def __check_init__(self) -> None:
         if self.precision is not None and jnp.ndim(self.precision) != 0:

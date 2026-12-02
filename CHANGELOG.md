@@ -21,8 +21,9 @@ decisions behind it are in `docs/design/`.
   product along an axis is a contraction too (the entropies and KL divergences, a mixture's
   mean and covariance, the expected utility and the novelty terms, the tree planner's values);
   results move within float32 rounding.
-- A type checker reads the keywords of a `System(...)` call; every one was reported as no
-  parameter.
+- A type checker reads the keywords of a `System(...)` call (every one was reported as no
+  parameter) and of a `SystemParams(...)` call (any keyword was accepted). A `SystemParams`
+  call with an unknown keyword or a missing argument raises Python's own `TypeError`.
 - The tests run on Linux x86-64 as on macOS arm64, under Python 3.12 and 3.13.
 
 Upgrading: install jax 0.12.1 or later. Results change within float32 rounding (up to 2e-7
