@@ -3,11 +3,10 @@
 # selection is not run here. The test files are split over four jobs per Python version (a hosted
 # runner takes over an hour for them in one). Run by hand with `tests` set, it runs that
 # selection alone, e.g. `tests/test_factorised_planner.py -k compiled`. Variables given in `env`
-# are set for the tests of either kind of run.
-#
-# XLA_FLAGS switches off the YNNPACK fusion of jaxlib 0.11's CPU backend, under which a compiled
-# program can miscompute (jax issue 41414; seen here as NaN or wrong policy probabilities from
-# the factorised planner on some runners). `env` set to `XLA_FLAGS=` switches it on.
+# are set for the tests of either kind of run: `MALLOC_PERTURB_=165` fills freed and fresh memory
+# with junk, which makes a read of uninitialised memory show, and
+# `XLA_FLAGS=--xla_cpu_experimental_ynn_fusion_type=` switches off the fusion of jaxlib's CPU
+# backend, to tell a backend fault from one of ours.
 name: tests
 
 on:
@@ -25,9 +24,6 @@ on:
 
 permissions:
   contents: read
-
-env:
-  XLA_FLAGS: --xla_cpu_experimental_ynn_fusion_type=
 
 concurrency:
   group: tests-${{ github.ref }}
