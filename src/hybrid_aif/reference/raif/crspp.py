@@ -301,7 +301,7 @@ def crspp_loss(
             "against the same layout (A10 disposition 5 — same architecture, different "
             "parameters)"
         )
-    sim = jnp.sum(feats * agent_features, axis=-1) / jnp.maximum(
+    sim = jnp.einsum("...i,...i->...", feats, agent_features) / jnp.maximum(
         jnp.linalg.norm(feats, axis=-1) * jnp.linalg.norm(agent_features, axis=-1), 1e-12
     )
     kl = jnp.mean(gate * kl_total)
@@ -447,7 +447,11 @@ def cosine_sim_to_pref_rollout(st: registry.Statics) -> registry.Step:
         ours = features(ctx.qs)
         theirs = jnp.take(preferred, ctx.t, axis=0)
         norm = jnp.linalg.norm(ours) * jnp.linalg.norm(theirs)
-        return {CRSPP_BLOCK: Interval.exact(jnp.sum(ours * theirs) / jnp.maximum(norm, 1e-12))}
+        return {
+            CRSPP_BLOCK: Interval.exact(
+                jnp.einsum("...,...->", ours, theirs) / jnp.maximum(norm, 1e-12)
+            )
+        }
 
     return step
 

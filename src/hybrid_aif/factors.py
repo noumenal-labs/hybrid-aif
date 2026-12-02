@@ -747,7 +747,7 @@ class LinearGaussianObservationMNIW(eqx.Module):
         loc = (self.M @ x_aug[..., None])[..., 0]
         v_chol = jnp.linalg.cholesky(self.V_inv)
         vx = cho_solve((v_chol, True), x_aug[..., None])[..., 0]
-        quad = jnp.sum(x_aug * vx, axis=-1)
+        quad = jnp.einsum("...i,...i->...", x_aug, vx)
         df = self.nu - d + 1.0
         scale = self.Psi * ((1.0 + quad) / df)[..., None, None]
         return loc, scale, df

@@ -281,7 +281,7 @@ def expected_nll(system, a, m: int, y: Array, out, priors, families, s: int, pre
         joint = out[deps[0]].probs
         for g in deps[1:]:
             joint = joint[..., None] * out[g].probs
-        return -jnp.sum(joint * table)
+        return -jnp.einsum("...,...->", joint, table)
     f = cont[0] if isinstance(a, MLPConditional) else deps[0]
     q = out[f]
     H, c, R, axes = _observation_model(system, a, m, q, out, priors, families, s, present)

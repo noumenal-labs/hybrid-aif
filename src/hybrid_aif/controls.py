@@ -303,7 +303,7 @@ def _expected_log_gaussian(q, target) -> Array:
     z = solve_triangular(target.chol, dev[..., None], lower=True)[..., 0]
     eye = jnp.eye(target.dim, dtype=target.chol.dtype)
     prec = cho_solve((target.chol, True), jnp.broadcast_to(eye, target.chol.shape))
-    trace = jnp.sum(jnp.diagonal(prec, axis1=-2, axis2=-1) * q.variance(), axis=-1)
+    trace = jnp.einsum("...i,...i->...", jnp.diagonal(prec, axis1=-2, axis2=-1), q.variance())
     half_log_det = jnp.sum(jnp.log(jnp.diagonal(target.chol, axis1=-2, axis2=-1)), axis=-1)
     log_2pi = jnp.log(2.0 * jnp.pi)
     return -0.5 * (target.dim * log_2pi + trace + jnp.sum(z**2, axis=-1)) - half_log_det

@@ -507,7 +507,9 @@ def _emission_conditional_entropy(
     head = _split_modes(point.head, sizes, keep, 2)
     R_chol = _split_modes(point.R_chol, sizes, keep, 2)
     h = _conditional_predictive_entropy(stateless, head, R_chol, log_q_u)
-    return Interval(lower=jnp.sum(q_p * h.lower), upper=jnp.sum(q_p * h.upper))
+    return Interval(
+        lower=jnp.einsum("...,...->", q_p, h.lower), upper=jnp.einsum("...,...->", q_p, h.upper)
+    )
 
 
 def emission_ambiguity(
@@ -803,11 +805,14 @@ def conditional_obs_entropy(
         if q is None:
             raise ValueError("a noise map's conditional entropy needs the belief it is read at")
         means, log_w = _component_means(q)
-        return jnp.sum(jax.nn.softmax(log_w) * _observation_entropy(model.R_chol_at(means)), -1)
+        h = _observation_entropy(model.R_chol_at(means))
+        return jnp.einsum("...i,...i->...", jax.nn.softmax(log_w), h)
     mode_logq = _joint_mode_log_probs(mode_beliefs)
     mm = mode_logq.shape[-1]
     Rs = _flatten_modes(model.R_chol, mm, 2)
-    return jnp.sum(jax.nn.softmax(mode_logq, axis=-1) * _observation_entropy(Rs), axis=-1)
+    return jnp.einsum(
+        "...i,...i->...", jax.nn.softmax(mode_logq, axis=-1), _observation_entropy(Rs)
+    )
 
 
 def _mode_grid(arr: Array, sizes: tuple[int, ...], event_ndims: int) -> Array:
@@ -848,16 +853,14 @@ def _expected_mode_spread(head: Array, q_u: Array, q: MixtureGaussian) -> Array:
     """
     w = jax.nn.softmax(q.log_weights, axis=-1)
     comps = q.components
-    mean = jnp.sum(w[:, None] * comps.loc, axis=0)
-    second = jnp.sum(
-        w[:, None, None] * (comps.cov + comps.loc[:, :, None] * comps.loc[:, None, :]), axis=0
-    )
+    mean = jnp.einsum("k,kd->d", w, comps.loc)
+    second = jnp.einsum("k,kij->ij", w, comps.cov + comps.loc[:, :, None] * comps.loc[:, None, :])
     d = mean.shape[-1]
     aug = jnp.zeros((d + 1, d + 1), second.dtype)
     aug = aug.at[:d, :d].set(second).at[:d, d].set(mean).at[d, :d].set(mean).at[d, d].set(1.0)
-    dev = head - jnp.sum(q_u[None, :, None, None] * head, axis=1, keepdims=True)
+    dev = head - jnp.einsum("u,puij->pij", q_u, head)[:, None]
     spread = dev @ aug @ jnp.swapaxes(dev, -1, -2)  # (P, U, d_obs, d_obs)
-    return jnp.sum(q_u[None, :, None, None] * spread, axis=1)
+    return jnp.einsum("u,puij->pij", q_u, spread)
 
 
 def _noise_mixture_entropy(
@@ -874,9 +877,9 @@ def _noise_mixture_entropy(
     is the interval; a head that differs by any amount, however small, takes the bracket.
     """
     q_u = jax.nn.softmax(log_q_u, axis=-1)
-    floor = jnp.sum(q_u * _observation_entropy(R_chol), axis=-1)  # H[y | x, mode], (P,)
+    floor = jnp.einsum("...u,...u->...", q_u, _observation_entropy(R_chol))  # H[y | x, mode], (P,)
     noise_cov = R_chol @ jnp.swapaxes(R_chol, -1, -2)
-    cov = jnp.sum(q_u[None, :, None, None] * noise_cov, axis=1)
+    cov = jnp.einsum("u,puij->pij", q_u, noise_cov)
     if not shared_head:
         cov = cov + _expected_mode_spread(head, q_u, q)
     max_ent = _observation_entropy(jnp.linalg.cholesky(cov))
@@ -941,7 +944,9 @@ def selected_obs_entropy(
         h = _noise_mixture_entropy(m, head, R_chol, log_q_u, shared_head=model.head.ndim == 2)
     else:
         h = _conditional_predictive_entropy(m, head, R_chol, log_q_u)
-    return Interval(lower=jnp.sum(q_p * h.lower), upper=jnp.sum(q_p * h.upper))
+    return Interval(
+        lower=jnp.einsum("...,...->", q_p, h.lower), upper=jnp.einsum("...,...->", q_p, h.upper)
+    )
 
 
 def _conditional_predictive_entropy(

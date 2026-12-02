@@ -39,8 +39,8 @@ def collapse(belief: object, key: Array) -> object:
         k_comp, k_point = jax.random.split(key)
         comp = jax.random.categorical(k_comp, belief.log_weights, axis=-1)
         onehot = jax.nn.one_hot(comp, belief.num_components, dtype=belief.means.dtype)
-        mean = jnp.sum(onehot[..., None] * belief.means, axis=-2)
-        chol = jnp.sum(onehot[..., None, None] * belief.chols, axis=-3)
+        mean = jnp.einsum("...k,...kd->...d", onehot, belief.means)
+        chol = jnp.einsum("...k,...kij->...ij", onehot, belief.chols)
         point = Gaussian(loc=mean, chol=chol).sample(k_point)
         means = jnp.broadcast_to(point[..., None, :], belief.means.shape)
         return MixtureGaussian(

@@ -483,7 +483,7 @@ def _replay_core(
             first = _per_factor(system, policies[:, 0, :])
             taken = _per_factor(system, jnp.asarray(act_t, first.dtype))
             same = jnp.all(first == taken[None, :], axis=-1)
-            action_log_prob = jnp.log(jnp.sum(q_pi.probs * same, axis=-1))
+            action_log_prob = jnp.log(jnp.sum(jnp.where(same, q_pi.probs, 0.0), axis=-1))
         elif system._habit_module(params_t) is not None:  # a policy module: its own density
             actor = system._habit_module(params_t)
             action_log_prob = actor.log_prob(act_t, (_amortized_features(beliefs),))

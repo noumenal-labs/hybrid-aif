@@ -17,7 +17,10 @@ decisions behind it are in `docs/design/`.
   EPYC 7763 and was correct on the other processors we ran it on, while the issue's own
   three-line program is wrong on Apple Silicon too. jaxlib 0.12.1 fixes it.
 - The factorised planner averages a table over the other node's marginal by one contraction
-  (was a product then a sum, the form the fault above met).
+  (was a product then a sum, the form the fault above met). Every other sum of a
+  product along an axis is a contraction too (the entropies and KL divergences, a mixture's
+  mean and covariance, the expected utility and the novelty terms, the tree planner's values);
+  results move within float32 rounding.
 - A type checker reads the keywords of a `System(...)` call; every one was reported as no
   parameter.
 - The tests run on Linux x86-64 as on macOS arm64, under Python 3.12 and 3.13.

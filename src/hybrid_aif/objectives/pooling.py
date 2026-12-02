@@ -36,7 +36,7 @@ def count_at(entry: PooledEntry, action: object, layout: ControlLayout | None) -
     over the levels the expected count (the novelty itself is computed on the mixed table)."""
     index = node_entry(action, entry.node, layout)
     if is_belief(index):
-        return jnp.sum(index * entry.counts, axis=-1)
+        return jnp.einsum("...u,...u->...", index, entry.counts)
     return entry.counts[jnp.asarray(index, jnp.int32)]
 
 

@@ -61,11 +61,11 @@ class Categorical(ExponentialFamily):
 
     def entropy(self) -> Interval:
         lp = self.log_probs
-        return Interval.exact(-jnp.sum(jnp.exp(lp) * lp, axis=-1))
+        return Interval.exact(-jnp.einsum("...i,...i->...", jnp.exp(lp), lp))
 
     def kl_to(self, other: "Categorical") -> Interval:
         p, lp, lq = self.probs, self.log_probs, other.log_probs
-        return Interval.exact(jnp.sum(p * (lp - lq), axis=-1))
+        return Interval.exact(jnp.einsum("...i,...i->...", p, lp - lq))
 
     def natural(self) -> tuple[Array, ...]:
         """Logits with the last state pinned to zero (gauge choice)."""

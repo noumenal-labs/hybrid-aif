@@ -274,7 +274,9 @@ def make_step_terms(
         if ig_decomposition:
             if obs_idx:
                 tree["utility"] = {
-                    mods[m]: Interval.exact(jnp.sum(q_obs[m] * obs_logs[mods[m]], axis=-1))
+                    mods[m]: Interval.exact(
+                        jnp.einsum("...o,...o->...", q_obs[m], obs_logs[mods[m]])
+                    )
                     for m in obs_idx
                 }
         else:

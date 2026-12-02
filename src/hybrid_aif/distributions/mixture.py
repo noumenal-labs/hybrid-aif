@@ -87,7 +87,7 @@ class MixtureGaussian(Distribution):
 
     def mean(self) -> Array:
         w = jax.nn.softmax(self.log_weights, axis=-1)
-        return jnp.sum(w[..., None] * self.means, axis=-2)
+        return jnp.einsum("...k,...kd->...d", w, self.means)
 
     def cov(self) -> Array:
         """Exact mixture covariance: E[Σ_z] + Cov[μ_z]."""
@@ -95,7 +95,7 @@ class MixtureGaussian(Distribution):
         covs = self.chols @ jnp.swapaxes(self.chols, -1, -2)
         dev = self.means - self.mean()[..., None, :]
         spread = dev[..., :, None] * dev[..., None, :]
-        return jnp.sum(w[..., None, None] * (covs + spread), axis=-3)
+        return jnp.einsum("...k,...kij->...ij", w, covs + spread)
 
     def moment_match(self) -> Gaussian:
         """Exact single-Gaussian collapse (preserves mean and covariance)."""
@@ -107,11 +107,11 @@ class MixtureGaussian(Distribution):
         D = Bhattacharyya → lower bound; D = KL → upper bound.
         """
         w = jax.nn.log_softmax(self.log_weights, axis=-1)
-        comp_entropy = jnp.sum(jnp.exp(w) * self.components.entropy().lower, axis=-1)
+        comp_entropy = jnp.einsum("...i,...i->...", jnp.exp(w), self.components.entropy().lower)
 
         def bound(pairwise_d: Array) -> Array:
             inner = logsumexp(w[..., None, :] - pairwise_d, axis=-1)  # (..., K)
-            return comp_entropy - jnp.sum(jnp.exp(w) * inner, axis=-1)
+            return comp_entropy - jnp.einsum("...i,...i->...", jnp.exp(w), inner)
 
         return Interval(
             lower=bound(self._pairwise_bhattacharyya()),
@@ -144,9 +144,13 @@ class MixtureGaussian(Distribution):
         z = solve_triangular(chol_sum, dev[..., None], lower=True)[..., 0]
         half_log_det = jnp.sum(jnp.log(jnp.diagonal(chol_sum, axis1=-2, axis2=-1)), axis=-1)
         log_z = -0.5 * (self.dim * jnp.log(2.0 * jnp.pi) + jnp.sum(z**2, axis=-1)) - half_log_det
-        comp_h = jnp.sum(w_f * self.components.entropy().lower, axis=-1)
-        ce_lower = -jnp.sum(w_f * logsumexp(lw_g[..., None, :] + log_z, axis=-1), axis=-1)
-        ce_upper = comp_h - jnp.sum(w_f * logsumexp(lw_g[..., None, :] - pair_kl, axis=-1), axis=-1)
+        comp_h = jnp.einsum("...i,...i->...", w_f, self.components.entropy().lower)
+        ce_lower = -jnp.einsum(
+            "...i,...i->...", w_f, logsumexp(lw_g[..., None, :] + log_z, axis=-1)
+        )
+        ce_upper = comp_h - jnp.einsum(
+            "...i,...i->...", w_f, logsumexp(lw_g[..., None, :] - pair_kl, axis=-1)
+        )
         if other.num_components == 1:  # static: upper bound is the exact CE (docstring)
             ce_lower = ce_upper
         return Interval(lower=ce_lower, upper=ce_upper)
@@ -566,11 +570,11 @@ class LowRankMixture(eqx.Module):
     def entropy(self) -> Interval:
         """Kolchinsky-Tracey pairwise bounds, as :meth:`MixtureGaussian.entropy`."""
         w = jax.nn.log_softmax(self.log_weights, axis=-1)
-        comp_entropy = jnp.sum(jnp.exp(w) * self.component_entropies(), axis=-1)
+        comp_entropy = jnp.einsum("...i,...i->...", jnp.exp(w), self.component_entropies())
 
         def bound(pairwise_d: Array) -> Array:
             inner = logsumexp(w[..., None, :] - pairwise_d, axis=-1)
-            return comp_entropy - jnp.sum(jnp.exp(w) * inner, axis=-1)
+            return comp_entropy - jnp.einsum("...i,...i->...", jnp.exp(w), inner)
 
         return Interval(lower=bound(self.pairwise_bhattacharyya()), upper=bound(self.pairwise_kl()))
 

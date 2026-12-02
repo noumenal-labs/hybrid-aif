@@ -966,7 +966,7 @@ class MLPCategorical(eqx.Module):
         finite for every code (:func:`unimix_logits`).
         """
         code = self._as_code(child)
-        return jnp.sum(code * jax.nn.log_softmax(self.logits(parents), axis=-1))
+        return jnp.einsum("...,...->", code, jax.nn.log_softmax(self.logits(parents), axis=-1))
 
     def sample(self, key: Array, parents: tuple[Array, ...]) -> Array:
         """One straight-through one-hot draw, shape ``(num_vars, num_classes)``."""
@@ -996,7 +996,7 @@ def factored_categorical_kl(post_logits: Array, prior_logits: Array) -> Array:
     """
     lq = jax.nn.log_softmax(jnp.asarray(post_logits), axis=-1)
     lp = jax.nn.log_softmax(jnp.asarray(prior_logits), axis=-1)
-    return jnp.sum(jnp.exp(lq) * (lq - lp), axis=(-2, -1))
+    return jnp.einsum("...vc,...vc->...", jnp.exp(lq), lq - lp)
 
 
 def factored_categorical_entropy(logits: Array) -> Array:
@@ -1008,7 +1008,7 @@ def factored_categorical_entropy(logits: Array) -> Array:
     Design: docs/design/amortization-p0-addendum.md §3
     """
     lq = jax.nn.log_softmax(jnp.asarray(logits), axis=-1)
-    return -jnp.sum(jnp.exp(lq) * lq, axis=(-2, -1))
+    return -jnp.einsum("...vc,...vc->...", jnp.exp(lq), lq)
 
 
 class KLBalance(NamedTuple):
@@ -1119,7 +1119,7 @@ def symlog_disc_nll(logits: Array, target: Array, bins: Array) -> Array:
 
 def symlog_disc_mean(logits: Array, bins: Array) -> Array:
     """Decode a ``symlog_disc`` head: ``symexp`` of the expected bin."""
-    return symexp(jnp.sum(jax.nn.softmax(logits, axis=-1) * bins, axis=-1))
+    return symexp(jnp.einsum("...i,...i->...", jax.nn.softmax(logits, axis=-1), bins))
 
 
 def binary_nll(logit: Array, target: Array) -> Array:

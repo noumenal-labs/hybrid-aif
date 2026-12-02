@@ -118,7 +118,7 @@ def cell_mass(belief: Gaussian | MixtureGaussian, grid: Grid) -> Array:
     if isinstance(belief, MixtureGaussian):
         per = _gaussian_mass(belief.means, belief.chols, grid)  # (..., K, cells)
         w = jax.nn.softmax(belief.log_weights, axis=-1)
-        return jnp.sum(w[..., None] * per, axis=-2)
+        return jnp.einsum("...k,...kc->...c", w, per)
     if isinstance(belief, Gaussian):
         return _gaussian_mass(belief.loc, belief.chol, grid)
     raise TypeError(

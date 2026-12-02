@@ -151,7 +151,7 @@ def ensemble_loss(
         raise ValueError(
             f"member_weights must be one weight per member, ({len(members)},); got {weights.shape}"
         )
-    total = jnp.sum(weights * per_member)
+    total = weights @ per_member
     return total, EnsembleLosses(total=total, per_member=per_member, weights=weights)
 
 

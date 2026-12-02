@@ -239,9 +239,9 @@ def _soft_value(G: Array, gamma: float, ok: Array | None) -> Array:
     """``Σ_a softmax(−γ G)_a G_a`` along the last axis; an action with ``ok`` false has
     ``G = +∞`` there, so it takes no weight and adds nothing."""
     if ok is None:
-        return jnp.sum(jax.nn.softmax(-gamma * G, axis=1) * G, axis=1)
+        return jnp.einsum("na...,na...->n...", jax.nn.softmax(-gamma * G, axis=1), G)
     weights = jax.nn.softmax(jnp.where(ok, -gamma * G, -jnp.inf), axis=1)
-    return jnp.sum(weights * jnp.where(ok, G, 0.0), axis=1)
+    return jnp.einsum("na...,na...->n...", weights, jnp.where(ok, G, 0.0))
 
 
 def evaluate_branching_tree(
@@ -323,7 +323,7 @@ def evaluate_branching_tree(
         v = v_tail
         for t, g, p in reversed(levels):
             if p is not None:
-                g = g + jnp.sum(p * v.reshape(p.shape), axis=1)
+                g = g + jnp.einsum("na...,na...->n...", p, v.reshape(p.shape))
             G = g.reshape(-1, b)
             ok = legal[t][None, :] if legal is not None and t >= 1 else None
             v = _soft_value(G, gamma, ok)

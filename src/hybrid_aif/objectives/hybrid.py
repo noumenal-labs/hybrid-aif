@@ -2034,7 +2034,7 @@ def make_transition(
                     pn = B[f].parent_ndims
                     log_table = _log_mean(working[wt.key], pn) if wt is not None else B[f].log_probs
                     pr = pair_read(log_table, pn, f, g, B_deps, read, qs[g], cells[g], index)
-                    new[f] = Categorical.from_probs(jnp.sum(pr.weights[:, None] * pr.child, 0))
+                    new[f] = Categorical.from_probs(pr.weights @ pr.child)
                     joint[g] = (f, pr, wt)
                     continue
                 parents = tuple(read[i] for i in B_deps[f])

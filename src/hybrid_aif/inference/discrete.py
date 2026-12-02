@@ -117,7 +117,8 @@ def mean_field_free_energy(
     for prior, q in zip(priors, posteriors, strict=True):
         log_prior = jnp.maximum(prior.log_probs, LOG_ZERO)
         probs = q.probs
-        total = total + jnp.sum(jax.scipy.special.xlogy(probs, probs) - probs * log_prior)
+        total = total + jnp.sum(jax.scipy.special.xlogy(probs, probs))
+        total = total - jnp.einsum("...,...->", probs, log_prior)
     for m, (ll, obs, deps) in enumerate(zip(log_likelihoods, observations, A_deps, strict=True)):
         present = True if masks is None else masks[m]
         if present is False:

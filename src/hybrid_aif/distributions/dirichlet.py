@@ -192,7 +192,7 @@ class Dirichlet(ExponentialFamily):
         return jnp.sum(gammaln(self.concentration), axis=-1) - gammaln(self._total())
 
     def log_prob(self, x: Array) -> Array:
-        return jnp.sum((self.concentration - 1.0) * jnp.log(x), axis=-1) - self._log_beta()
+        return jnp.einsum("...i,...i->...", self.concentration - 1.0, jnp.log(x)) - self._log_beta()
 
     def sample(self, key: Array, sample_shape: tuple[int, ...] = ()) -> Array:
         return jax.random.dirichlet(
@@ -253,7 +253,7 @@ class Dirichlet(ExponentialFamily):
         h = (
             self._log_beta()
             + (a0 - self.num_levels) * digamma(a0)
-            - jnp.sum((a - 1.0) * digamma(a), axis=-1)
+            - jnp.einsum("...i,...i->...", a - 1.0, digamma(a))
         )
         return Interval.exact(h)
 
@@ -263,7 +263,7 @@ class Dirichlet(ExponentialFamily):
         kl = (
             other._log_beta()
             - self._log_beta()
-            + jnp.sum((a - b) * (digamma(a) - digamma(a0)[..., None]), axis=-1)
+            + jnp.einsum("...i,...i->...", a - b, digamma(a) - digamma(a0)[..., None])
         )
         return Interval.exact(kl)
 

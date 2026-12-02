@@ -155,7 +155,7 @@ def utility(
     """
     names = _block_names("modality", len(q_obs), block_names)
     leaves = {
-        name: Interval.exact(jnp.sum(q.probs * targets[name].log_probs, axis=-1))
+        name: Interval.exact(jnp.einsum("...o,...o->...", q.probs, targets[name].log_probs))
         for name, q in zip(names, q_obs, strict=True)
         if name in targets
     }
@@ -571,7 +571,9 @@ def param_info_gain(
     leaves = {}
     for name, A_m, q_o, deps in zip(names, A, q_obs, A_deps, strict=True):
         fd = _contract(A_m.novelty(), tuple(qs[i] for i in deps), keep_child=True)
-        leaves[param_key("likelihood", name)] = Interval.exact(jnp.sum(q_o.probs * fd, axis=-1))
+        leaves[param_key("likelihood", name)] = Interval.exact(
+            jnp.einsum("...o,...o->...", q_o.probs, fd)
+        )
     return {INFOGAIN: leaves}
 
 
@@ -596,7 +598,7 @@ def transition_novelty_leaf(
     probs = tuple(b.probs if isinstance(b, Categorical) else b for b in (q_next_f, *q_prev_parents))
     subs = _AXES[: w.ndim]
     fd = jnp.einsum(",".join([subs, *subs[1:]]) + "->" + subs[0], w, *probs[1:])
-    return jnp.sum(probs[0] * fd, axis=-1)
+    return jnp.einsum("...s,...s->...", probs[0], fd)
 
 
 def transition_param_info_gain(

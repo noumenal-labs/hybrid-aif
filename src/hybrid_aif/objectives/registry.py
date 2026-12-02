@@ -555,7 +555,7 @@ def _component_average(ct: ComponentTable, leaf, parent_ndims: int) -> Array:
         return leaf(table, child, parents)
 
     per = jax.vmap(one)(ct.counts, ct.child, ct.parents)
-    return jnp.sum(ct.weights * per, axis=-1)
+    return jnp.einsum("...k,...k->...", ct.weights, per)
 
 
 def _param_likelihood_mniw(st: Statics) -> Step:
@@ -632,7 +632,7 @@ def _param_transition_compiled(st: Statics) -> Step:
                 w, tuple(_prev_tabular(ctx)[g] for g in B_deps[f]), keep_child=True
             )
             leaves[discrete.param_key("transition", facs[f])] = Interval.exact(
-                jnp.sum(ctx.qs[f] * fd, axis=-1)
+                jnp.einsum("...s,...s->...", ctx.qs[f], fd)
             )
         return leaves
 
