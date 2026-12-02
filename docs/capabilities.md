@@ -836,7 +836,26 @@ What the library can do, shipped only. Details: `project-brief.md` (architecture
   (declared reference models, concrete environments, fixtures), with
   the one-way import rule enforced by a test.
 
-4,356 tests (4,347 in the default selection; `-m notebook` and `-m slow`
+## Platform notes
+
+- **jax 0.11 can miscompute on CPU under `jit`.** The CPU backend of jaxlib 0.11 and 0.12.0
+  fuses groups of array operations (its YNNPACK fusion), and some fused groups compute a wrong
+  result: a finite, plausible number, or NaN. Eager execution is correct. The case we met is
+  jax issue 41414, a contraction (a matrix product, an `einsum`) with a broadcast operand next
+  to a reduction (a sum, a max); `vmap` makes such broadcasts without the code saying so. Which
+  array shapes go wrong depends on the processor: the factorised planner's compiled plan was
+  wrong on an AMD EPYC 7763 and correct on the other processors we ran it on, while the
+  issue's own three-line program is wrong on Apple Silicon too. Other fusion faults are open
+  upstream (jax issues 41335 and 42549, xla issues 49836 and 49837).
+  - The library's one known instance, the factorised planner's average of a transition over
+    another node's plan, is written so that the faulty group does not form.
+  - Setting `XLA_FLAGS=--xla_cpu_experimental_ynn_fusion_type=` before the first jax
+    computation of the process switches the fusion off (we have not measured what that costs
+    in speed). It removes every case we measured, and the project's CI runs with it.
+  - jaxlib 0.12.1 fixes issue 41414 (both programs above are correct under it). The library
+    requires jax 0.11 and has not been validated on 0.12.
+
+4,358 tests (4,348 in the default selection; `-m notebook` and `-m slow`
 are opt-in); ruff-clean; the executed notebooks (`examples/demo.ipynb`,
 `examples/objectives_a_la_carte.ipynb` — one declared T-maze under five
 objectives, `examples/hide_and_seek.ipynb` — a prey and a predator coupled

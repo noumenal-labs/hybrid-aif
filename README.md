@@ -50,6 +50,9 @@ uv venv && uv pip install -e ".[dev]"   # or: pip install -e ".[dev]"
 Requires jax>=0.11, equinox>=0.13.8, numpy>=2.0 (older JAX minor versions break
 mixture KL paths; the floors are load-bearing).
 
+jax 0.11 can miscompute on CPU under `jit` (an upstream fault, fixed in jax 0.12.1); see
+Platform notes in [`docs/capabilities.md`](docs/capabilities.md#platform-notes).
+
 ## Seed ideas
 
 This project aims to extend the discrete active-inference capabilities of libraries like `pymdp` (policy search scored by expected free energy) into the hybrid continuous-discrete (mixture-model) setting, augmented further with amortized (e.g. neural) factors, for things like [R-AIF](https://arxiv.org/abs/2409.14216)-style 

@@ -6,8 +6,8 @@
 # are set for the tests of either kind of run.
 #
 # XLA_FLAGS switches off the YNNPACK fusion of jaxlib 0.11's CPU backend, under which a compiled
-# program reads uninitialised memory on x86-64 processors without AVX-512 (seen as NaN or wrong
-# policy probabilities from the factorised planner). `env` set to `XLA_FLAGS=` switches it on.
+# program can miscompute (jax issue 41414; seen here as NaN or wrong policy probabilities from
+# the factorised planner on some runners). `env` set to `XLA_FLAGS=` switches it on.
 name: tests
 
 on:

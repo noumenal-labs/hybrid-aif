@@ -470,7 +470,9 @@ def _read_axis(table: Array, index: Array, axis: int, log: bool) -> Array:
         dead = jnp.all(jnp.isneginf(z), axis=-1)
         out = jax.scipy.special.logsumexp(jnp.where(dead[..., None], 0.0, z), axis=-1)
         return jnp.where(dead, -jnp.inf, out)
-    return jnp.sum(moved * index, axis=-1)
+    # One contraction, not a product then a sum: under the CPU backend of jaxlib 0.11 and 0.12.0
+    # a sum feeding a contraction against a broadcast operand can miscompute (jax issue 41414).
+    return jnp.einsum("...u,...u->...", moved, index)
 
 
 def take_controls(
