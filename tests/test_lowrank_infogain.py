@@ -14,6 +14,7 @@ import time
 import jax
 import jax.numpy as jnp
 import numpy as np
+import pytest
 
 from hybrid_aif import Gaussian, LinearGaussianObservation
 from hybrid_aif.distributions import Categorical, LowRankMixture, MixtureGaussian
@@ -220,7 +221,14 @@ def _timed_entropy(p, r=4, n=9):
     return best
 
 
-def test_the_entropy_at_four_thousand_pixels_runs_in_under_a_second_and_scales_linearly():
-    big, small = _timed_entropy(4096), _timed_entropy(1024)
+def test_the_entropy_at_four_thousand_pixels_runs_in_under_a_second():
+    big = _timed_entropy(4096)
     assert big < 1.0, big
+
+
+@pytest.mark.slow
+def test_the_entropy_scales_linearly_in_the_pixels():
+    """Four times the pixels take under six times as long (a quadratic cost would take sixteen).
+    A ratio of two millisecond timings needs a machine doing nothing else, so the test is opt-in."""
+    big, small = _timed_entropy(4096), _timed_entropy(1024)
     assert big < 6.0 * small, (big, small)
