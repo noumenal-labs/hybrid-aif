@@ -351,7 +351,41 @@ def _merge_ratio(lw_i: Array, lw_j: Array) -> Array:
     return jnp.where(finite, jnp.exp(lw_i - jnp.where(finite, lw_sum, 0.0)), 0.5)
 
 
-def _runnalls_merge(log_w: Array, means: Array, chols: Array, k: int, aux=None):
+#: bytes of merged pair covariances computed at once while building a mixture's initial pair-cost
+#: matrix (summed over the merges that run side by side within that mixture)
+_PAIR_COST_BUDGET = 64 * 2**20
+
+
+def _initial_pair_costs(log_w: Array, means: Array, covs: Array, ld: Array, parallel: int) -> Array:
+    """Runnalls' merge cost of every pair of the n components, shape ``(n, n)``.
+
+    Each source component's costs against all n components form an ``(n, d, d)`` temporary of
+    merged covariances. Source components are taken a block at a time (``lax.map``), the block
+    size chosen statically from n, d and the dtype so that ``parallel`` merges side by side hold
+    at most ``_PAIR_COST_BUDGET`` bytes of them; when the whole matrix fits, it is one block.
+    """
+    n, d = means.shape
+    per_source = parallel * n * d * d * covs.dtype.itemsize
+    batch = max(1, _PAIR_COST_BUDGET // per_source)
+    if batch >= n:
+        return _pair_cost(
+            log_w[:, None],
+            log_w[None, :],
+            means[:, None, :],
+            means[None, :, :],
+            covs[:, None, :, :],
+            covs[None, :, :, :],
+            ld[:, None],
+            ld[None, :],
+        )
+    return lax.map(
+        lambda i: _pair_cost(log_w[i], log_w, means[i], means, covs[i], covs, ld[i], ld),
+        jnp.arange(n),
+        batch_size=batch,
+    )
+
+
+def _runnalls_merge(log_w: Array, means: Array, chols: Array, k: int, aux=None, parallel: int = 1):
     """Runnalls merge core: n components -> the k live slots, dead slots dropped.
 
     Returns the k live slots' log-weights in the input gauge (unnormalized) and their covariances
@@ -361,7 +395,9 @@ def _runnalls_merge(log_w: Array, means: Array, chols: Array, k: int, aux=None):
 
     ``aux`` (a pytree of ``(n, ...)`` arrays, or ``None``) is a per-component side statistic
     merged by the same assignment, a merged slot holding its members' weight-average; it is
-    returned as a fourth value, the k slots' entries, and never steers a merge.
+    returned as a fourth value, the k slots' entries, and never steers a merge. ``parallel`` is
+    how many merges of this shape run side by side within one mixture, which bounds the initial
+    cost matrix's temporaries (:func:`_initial_pair_costs`).
     """
     n = log_w.shape[0]
     covs = chols @ jnp.swapaxes(chols, -1, -2)
@@ -370,16 +406,7 @@ def _runnalls_merge(log_w: Array, means: Array, chols: Array, k: int, aux=None):
     offset = jnp.where(jnp.isfinite(peak), peak, 0.0)
     log_w = log_w - offset  # bound exp() without changing merge decisions or gauge
     ld = _log_det(covs)
-    cost = _pair_cost(
-        log_w[:, None],
-        log_w[None, :],
-        means[:, None, :],
-        means[None, :, :],
-        covs[:, None, :, :],
-        covs[None, :, :, :],
-        ld[:, None],
-        ld[None, :],
-    )
+    cost = _initial_pair_costs(log_w, means, covs, ld, parallel)
 
     def body(_, state):
         log_w, means, covs, ld, alive, cost, aux = state
@@ -446,15 +473,15 @@ def _mode_aligned_reduce(
         dead_group, 0.0, logsumexp(jnp.where(dead_group[:, None], 0.0, g_lw), axis=-1)
     )
     if aux is None:
-        red_lw, red_means, red_covs = jax.vmap(partial(_runnalls_merge, k=per_out))(
-            g_lw - offset[:, None], g_means, g_chols
-        )
+        red_lw, red_means, red_covs = jax.vmap(
+            partial(_runnalls_merge, k=per_out, parallel=num_modes)
+        )(g_lw - offset[:, None], g_means, g_chols)
     else:
         g_aux = jax.tree.map(
             lambda a: jnp.swapaxes(a.reshape((per_in, num_modes) + a.shape[1:]), 0, 1), aux
         )
         red_lw, red_means, red_covs, red_aux = jax.vmap(
-            lambda lw, mu, ch, ax: _runnalls_merge(lw, mu, ch, per_out, ax)
+            lambda lw, mu, ch, ax: _runnalls_merge(lw, mu, ch, per_out, ax, num_modes)
         )(g_lw - offset[:, None], g_means, g_chols, g_aux)
     cat_lw = (red_lw + offset[:, None]).reshape(-1)  # restore absolute group mass
     out_means = red_means.reshape(k, -1)
