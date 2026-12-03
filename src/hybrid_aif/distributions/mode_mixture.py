@@ -4,15 +4,15 @@ A mixture-carried continuous factor ``x`` whose transition switches on categoric
 own mode parents) is believed jointly with their configuration ``c``. The component index ``z``
 is a discrete latent; each component holds a Gaussian over ``x`` and a table ``q(c | z)``, its
 *mode table*, a joint over the parents' configurations. The belief is the
-:class:`ModeTableMixture`; a component whose table is one-hot belongs to one configuration (the
+:class:`ModeMixtureGaussian`; a component whose table is one-hot belongs to one configuration (the
 mode-owned banks of ``docs/design/mixture-filtering.md`` D2 are the case where every table is),
 and a prior independent of the modes gives every component the same table.
 
-Its reduction after a grow (:func:`reduce_mode_table`) runs in two stages: Runnalls within each
+Its reduction after a grow (:func:`reduce_mode_mixture`) runs in two stages: Runnalls within each
 configuration's group of candidates, then Runnalls across configurations under a joint cost,
 Runnalls' cost on ``x`` plus the mass-weighted divergence of the two tables from their merge,
 ``w_i KL(t_i ‖ t*) + w_j KL(t_j ‖ t*)``. The operations that condition and grow the belief are in
-:mod:`hybrid_aif.inference.mode_table`.
+:mod:`hybrid_aif.inference.mode_mixture`.
 """
 
 import math
@@ -32,44 +32,44 @@ from hybrid_aif.distributions.mixture import (
 )
 
 
-class ModeTableMixture(MixtureGaussian):
+class ModeMixtureGaussian(MixtureGaussian):
     """A Gaussian mixture over ``x`` held jointly with a component index ``z`` and the
     configuration ``c`` of categorical mode parents.
 
     The belief is ``q(z, c, x) = q(z) · q(c | z) · q(x | z)``: it holds ``z``, ``c`` and ``x``
     jointly, and ``x`` and ``c`` are independent given the component. ``q(z)`` is the inherited
     ``log_weights``, ``q(x | z)`` the inherited ``means`` and ``chols``, and ``q(c | z)`` the
-    mode table ``log_mode_table``, a joint over the ``M`` configurations of parents of sizes
+    mode table ``mode_log_probs``, a joint over the ``M`` configurations of parents of sizes
     ``parent_sizes`` (row-major, the first parent slowest). Marginalised over ``c`` it is the
     inherited :class:`MixtureGaussian`, so that class's read-outs (density, moments, entropies)
     are of the belief over ``x`` alone. Its constructors and reductions would return a belief
     without a mode table and are refused: build one with :meth:`from_banks` or
-    :meth:`independent`, reduce one with :func:`reduce_mode_table`, and take the belief over
+    :meth:`independent`, reduce one with :func:`reduce_mode_mixture`, and take the belief over
     ``x`` alone explicitly with :attr:`mixture`.
 
     A configuration's joint belief is ``q(c) = Σ_z q(z) q(c | z)`` and its density
     ``p(c, x) = Σ_z q(z) q(c | z) q(x | z)``
-    (:func:`~hybrid_aif.inference.mode_table.mode_joint_log_probs`,
-    :func:`~hybrid_aif.inference.mode_table.configuration_moments`).
+    (:func:`~hybrid_aif.inference.mode_mixture.mode_joint_log_probs`,
+    :func:`~hybrid_aif.inference.mode_mixture.configuration_moments`).
     """
 
     #: Each component's mode table ``log q(c | z)``, ``(..., K, M)``, normalised over the last
     #: axis; a zero entry is ``-inf``.
-    log_mode_table: Array
+    mode_log_probs: Array
     #: The parents' sizes, in the order the configurations are laid out; ``M`` is their product.
     parent_sizes: tuple[int, ...] = eqx.field(static=True)
 
     def __check_init__(self):
         m = math.prod(self.parent_sizes)
-        if self.log_mode_table.shape[-1] != m:
+        if self.mode_log_probs.shape[-1] != m:
             raise ValueError(
-                f"ModeTableMixture: a mode table over parents of sizes {self.parent_sizes} has "
-                f"{m} entries, got {self.log_mode_table.shape[-1]}"
+                f"ModeMixtureGaussian: a mode table over parents of sizes {self.parent_sizes} has "
+                f"{m} entries, got {self.mode_log_probs.shape[-1]}"
             )
-        if self.log_mode_table.shape[-2] != self.log_weights.shape[-1]:
+        if self.mode_log_probs.shape[-2] != self.log_weights.shape[-1]:
             raise ValueError(
-                f"ModeTableMixture: {self.log_weights.shape[-1]} components but "
-                f"{self.log_mode_table.shape[-2]} mode tables"
+                f"ModeMixtureGaussian: {self.log_weights.shape[-1]} components but "
+                f"{self.mode_log_probs.shape[-2]} mode tables"
             )
 
     @property
@@ -83,31 +83,31 @@ class ModeTableMixture(MixtureGaussian):
         return MixtureGaussian(log_weights=self.log_weights, means=self.means, chols=self.chols)
 
     @classmethod
-    def from_gaussian(cls, g: Gaussian) -> "ModeTableMixture":
+    def from_gaussian(cls, g: Gaussian) -> "ModeMixtureGaussian":
         """Refused: a Gaussian carries no mode table (:meth:`independent` gives it one)."""
         raise TypeError(
-            "ModeTableMixture.from_gaussian: a Gaussian carries no mode table; use "
-            "ModeTableMixture.independent with the parents' joint mode belief"
+            "ModeMixtureGaussian.from_gaussian: a Gaussian carries no mode table; use "
+            "ModeMixtureGaussian.independent with the parents' joint mode belief"
         )
 
     def reduce(self, k: int, aux=None):
         """Refused: the inherited reduction would drop the mode table
-        (:func:`reduce_mode_table` keeps it)."""
+        (:func:`reduce_mode_mixture` keeps it)."""
         raise TypeError(
-            "ModeTableMixture.reduce would drop the mode table; use reduce_mode_table, or "
+            "ModeMixtureGaussian.reduce would drop the mode table; use reduce_mode_mixture, or "
             "reduce the belief over x alone as .mixture.reduce(k)"
         )
 
     def reduce_mode_aligned(self, k: int, num_modes: int, aux=None):
         """Refused: the inherited reduction would drop the mode table
-        (:func:`reduce_mode_table` keeps it)."""
+        (:func:`reduce_mode_mixture` keeps it)."""
         raise TypeError(
-            "ModeTableMixture.reduce_mode_aligned would drop the mode table; use "
-            "reduce_mode_table, or reduce the belief over x alone through .mixture"
+            "ModeMixtureGaussian.reduce_mode_aligned would drop the mode table; use "
+            "reduce_mode_mixture, or reduce the belief over x alone through .mixture"
         )
 
     @classmethod
-    def from_banks(cls, m: MixtureGaussian, parent_sizes: tuple[int, ...]) -> "ModeTableMixture":
+    def from_banks(cls, m: MixtureGaussian, parent_sizes: tuple[int, ...]) -> "ModeMixtureGaussian":
         """A mixture in mode-owned banks (slot ``k`` belonging to configuration ``k // (K / M)``)
         as the belief whose component ``k`` has the one-hot table at that configuration.
         ``K`` must be a multiple of ``M``. Batch axes broadcast through."""
@@ -116,7 +116,7 @@ class ModeTableMixture(MixtureGaussian):
         k = m.num_components
         if k % n_conf:
             raise ValueError(
-                f"ModeTableMixture.from_banks: {k} components cannot hold {n_conf} mode-owned "
+                f"ModeMixtureGaussian.from_banks: {k} components cannot hold {n_conf} mode-owned "
                 "banks; the component count must be a multiple of the configuration count"
             )
         bank = np.arange(k) // (k // n_conf)
@@ -126,7 +126,7 @@ class ModeTableMixture(MixtureGaussian):
             log_weights=m.log_weights,
             means=m.means,
             chols=m.chols,
-            log_mode_table=jnp.broadcast_to(table, m.batch_shape + (k, n_conf)),
+            mode_log_probs=jnp.broadcast_to(table, m.batch_shape + (k, n_conf)),
             parent_sizes=sizes,
         )
 
@@ -136,7 +136,7 @@ class ModeTableMixture(MixtureGaussian):
         q: Gaussian | MixtureGaussian,
         mode_log_probs: Array,
         parent_sizes: tuple[int, ...],
-    ) -> "ModeTableMixture":
+    ) -> "ModeMixtureGaussian":
         """A belief over ``x`` independent of the modes, with the joint mode belief
         ``mode_log_probs`` ``(..., M)``: the same components, each with the table ``q(c)``. A
         :class:`Gaussian` is the one-component mixture. ``mode_log_probs`` is normalised here."""
@@ -146,7 +146,7 @@ class ModeTableMixture(MixtureGaussian):
         log_q = jnp.asarray(mode_log_probs, m.means.dtype)
         if log_q.shape[-1] != n_conf:
             raise ValueError(
-                f"ModeTableMixture.independent: a mode belief over parents of sizes {sizes} has "
+                f"ModeMixtureGaussian.independent: a mode belief over parents of sizes {sizes} has "
                 f"{n_conf} entries, got {log_q.shape[-1]}"
             )
         log_q = jax.nn.log_softmax(log_q, axis=-1)
@@ -156,7 +156,7 @@ class ModeTableMixture(MixtureGaussian):
             log_weights=jnp.broadcast_to(m.log_weights, batch + (k,)),
             means=jnp.broadcast_to(m.means, batch + (k, m.dim)),
             chols=jnp.broadcast_to(m.chols, batch + (k, m.dim, m.dim)),
-            log_mode_table=jnp.broadcast_to(log_q[..., None, :], batch + (k, n_conf)),
+            mode_log_probs=jnp.broadcast_to(log_q[..., None, :], batch + (k, n_conf)),
             parent_sizes=sizes,
         )
 
@@ -172,18 +172,18 @@ class ModeTableMixture(MixtureGaussian):
         k, n_conf = self.num_components, self.num_configurations
         if k % n_conf:
             raise ValueError(
-                f"ModeTableMixture.to_banks: {k} components cannot hold {n_conf} mode-owned "
+                f"ModeMixtureGaussian.to_banks: {k} components cannot hold {n_conf} mode-owned "
                 "banks; the component count must be a multiple of the configuration count"
             )
         core = partial(_to_banks, per_bank=k // n_conf)
         for _ in self.batch_shape:
             core = jax.vmap(core)
-        lw, means, chols = core(self.log_weights, self.means, self.chols, self.log_mode_table)
+        lw, means, chols = core(self.log_weights, self.means, self.chols, self.mode_log_probs)
         return MixtureGaussian(log_weights=lw, means=means, chols=chols)
 
 
 def _to_banks(log_w: Array, means: Array, chols: Array, log_table: Array, per_bank: int):
-    """:meth:`ModeTableMixture.to_banks` for one belief."""
+    """:meth:`ModeMixtureGaussian.to_banks` for one belief."""
     k, n_conf = log_table.shape
     live = ~jnp.isneginf(log_w)
     one_hot = jnp.sum(jnp.isfinite(log_table), axis=-1) == 1
@@ -194,7 +194,7 @@ def _to_banks(log_w: Array, means: Array, chols: Array, log_table: Array, per_ba
     log_w = eqx.error_if(
         log_w,
         lossy,
-        "ModeTableMixture.to_banks: the belief has a live component whose mode table is not "
+        "ModeMixtureGaussian.to_banks: the belief has a live component whose mode table is not "
         "one-hot, or a configuration with more live components than its K/M slots",
     )
     target = jnp.where(live, config * per_bank + rank, k)  # k: out of range, dropped
@@ -258,7 +258,7 @@ def _component_major(a: Array) -> Array:
 
 
 def _compact(log_w, means, chols, table, n_conf: int, keep: int):
-    """:func:`compact_mode_table` for one belief, ``table`` in probabilities."""
+    """:func:`compact_mode_mixture` for one belief, ``table`` in probabilities."""
     lw = _by_configuration(_log_normalise(log_w), n_conf)  # (M, n_g)
     n_g = lw.shape[1]
     ranked_lw, ranked = lax.top_k(lw, n_g)  # stable: ties by slot order
@@ -291,7 +291,7 @@ def _pad_dead(log_w, means, chols, table, k: int):
 
 
 def _reduce(log_w, means, chols, table, n_conf: int, k: int, per_conf: int, keep):
-    """:func:`reduce_mode_table` for one belief, ``table`` in probabilities."""
+    """:func:`reduce_mode_mixture` for one belief, ``table`` in probabilities."""
     dropped = jnp.zeros((), log_w.dtype)
     n_g = log_w.shape[0] // n_conf
     if keep is not None and keep < n_g:
@@ -319,11 +319,11 @@ def _reduce(log_w, means, chols, table, n_conf: int, k: int, per_conf: int, keep
     return log_w, means, chols, table, dropped
 
 
-def _apply(core, q: ModeTableMixture):
+def _apply(core, q: ModeMixtureGaussian):
     """``core`` on the belief's arrays, the table in probabilities: directly when unbatched,
     else vmapped over the flattened batch axes."""
     k, d, m = q.num_components, q.dim, q.num_configurations
-    arrays = (q.log_weights, q.means, q.chols, jnp.exp(q.log_mode_table))
+    arrays = (q.log_weights, q.means, q.chols, jnp.exp(q.mode_log_probs))
     if not q.batch_shape:
         return core(*arrays)
     b = math.prod(q.batch_shape)
@@ -331,19 +331,19 @@ def _apply(core, q: ModeTableMixture):
     return jax.vmap(core)(*(a.reshape((b,) + s) for a, s in zip(arrays, shapes, strict=True)))
 
 
-def _rebuild(q: ModeTableMixture, out, batch: tuple[int, ...]) -> ModeTableMixture:
+def _rebuild(q: ModeMixtureGaussian, out, batch: tuple[int, ...]) -> ModeMixtureGaussian:
     log_w, means, chols, table = out
     k = log_w.shape[-1]
-    return ModeTableMixture(
+    return ModeMixtureGaussian(
         log_weights=log_w.reshape(batch + (k,)),
         means=means.reshape(batch + (k, q.dim)),
         chols=chols.reshape(batch + (k, q.dim, q.dim)),
-        log_mode_table=_log_of(table).reshape(batch + (k, q.num_configurations)),
+        mode_log_probs=_log_of(table).reshape(batch + (k, q.num_configurations)),
         parent_sizes=q.parent_sizes,
     )
 
 
-def _check_grown(q: ModeTableMixture, name: str) -> int:
+def _check_grown(q: ModeMixtureGaussian, name: str) -> int:
     n, n_conf = q.num_components, q.num_configurations
     if n % n_conf:
         raise ValueError(
@@ -353,10 +353,12 @@ def _check_grown(q: ModeTableMixture, name: str) -> int:
     return n // n_conf
 
 
-def compact_mode_table(grown: ModeTableMixture, keep: int) -> tuple[ModeTableMixture, Array]:
+def compact_mode_mixture(
+    grown: ModeMixtureGaussian, keep: int
+) -> tuple[ModeMixtureGaussian, Array]:
     """Keep the ``keep`` heaviest of each configuration's candidates in a grown belief.
 
-    ``grown`` is laid out as the grows of :mod:`hybrid_aif.inference.mode_table` leave it,
+    ``grown`` is laid out as the grows of :mod:`hybrid_aif.inference.mode_mixture` leave it,
     component-major: slot ``s`` is a candidate of configuration ``s % M``, ``n / M`` candidates
     per configuration. The ``keep`` heaviest of each configuration (ties by slot order) are kept
     in the same layout, ``M · keep`` slots, at their weights normalised over the whole belief;
@@ -365,9 +367,9 @@ def compact_mode_table(grown: ModeTableMixture, keep: int) -> tuple[ModeTableMix
     belief then the grown one. A ``keep`` of ``n / M`` or more keeps everything. Batch axes
     broadcast through.
     """
-    n_g = _check_grown(grown, "compact_mode_table")
+    n_g = _check_grown(grown, "compact_mode_mixture")
     if not keep >= 1:
-        raise ValueError(f"compact_mode_table: keep must be >= 1, got {keep}")
+        raise ValueError(f"compact_mode_mixture: keep must be >= 1, got {keep}")
     if keep >= n_g:
         return grown, jnp.zeros(grown.batch_shape, grown.log_weights.dtype)
     core = partial(_compact, n_conf=grown.num_configurations, keep=keep)
@@ -375,20 +377,20 @@ def compact_mode_table(grown: ModeTableMixture, keep: int) -> tuple[ModeTableMix
     return _rebuild(grown, out, grown.batch_shape), dropped.reshape(grown.batch_shape)
 
 
-def reduce_mode_table(
-    grown: ModeTableMixture,
+def reduce_mode_mixture(
+    grown: ModeMixtureGaussian,
     k: int,
     per_configuration: int | None = None,
     keep: int | None = None,
-) -> tuple[ModeTableMixture, Array]:
+) -> tuple[ModeMixtureGaussian, Array]:
     """Reduce a grown belief to ``k`` components in two stages.
 
-    ``grown`` is laid out as :func:`compact_mode_table` takes it (slot ``s`` a candidate of
+    ``grown`` is laid out as :func:`compact_mode_mixture` takes it (slot ``s`` a candidate of
     configuration ``s % M``), each candidate's mode table one-hot at its configuration, as the
-    grows of :mod:`hybrid_aif.inference.mode_table` leave it.
+    grows of :mod:`hybrid_aif.inference.mode_mixture` leave it.
 
     - With ``keep``, each configuration first keeps its ``keep`` heaviest candidates
-      (:func:`compact_mode_table`).
+      (:func:`compact_mode_mixture`).
     - Stage one reduces each configuration's candidates to ``s = per_configuration`` by Runnalls
       within the configuration, keeping each configuration's mass, mean and covariance
       (:meth:`MixtureGaussian.reduce_mode_aligned`); the tables ride along.
@@ -407,15 +409,15 @@ def reduce_mode_table(
     initial merge costs are built a block of source components at a time
     (:func:`~hybrid_aif.distributions.mixture._initial_pair_costs`).
     """
-    _check_grown(grown, "reduce_mode_table")
+    _check_grown(grown, "reduce_mode_mixture")
     n_conf = grown.num_configurations
     if not 1 <= k:
-        raise ValueError(f"reduce_mode_table: need k >= 1, got {k}")
+        raise ValueError(f"reduce_mode_mixture: need k >= 1, got {k}")
     s = max(1, -(-k // n_conf)) if per_configuration is None else per_configuration
     if s < 1:
-        raise ValueError(f"reduce_mode_table: per_configuration must be >= 1, got {s}")
+        raise ValueError(f"reduce_mode_mixture: per_configuration must be >= 1, got {s}")
     if keep is not None and keep < 1:
-        raise ValueError(f"reduce_mode_table: keep must be >= 1, got {keep}")
+        raise ValueError(f"reduce_mode_mixture: keep must be >= 1, got {keep}")
     core = partial(_reduce, n_conf=n_conf, k=k, per_conf=s, keep=keep)
     *out, dropped = _apply(core, grown)
     return _rebuild(grown, out, grown.batch_shape), dropped.reshape(grown.batch_shape)

@@ -17,6 +17,7 @@ Design: docs/design/mixture-filtering.md D1, D3, Phase 1.5 addendum
 
 import math
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 from jax import Array
@@ -112,6 +113,19 @@ def _log_softmax(x: Array, axis: int = -1) -> Array:
     with no mass), with a zero (not NaN) gradient there."""
     dead = jnp.all(jnp.isneginf(x), axis=axis, keepdims=True)
     return jnp.where(dead, -jnp.inf, log_softmax(jnp.where(dead, 0.0, x), axis=axis))
+
+
+def _log_matmul(log_a: Array, log_b: Array) -> Array:
+    """``log(exp(log_a) @ exp(log_b))`` over the last two axes (batch axes broadcast), as one
+    contraction of the shifted exponentials: ``-inf`` where every term is zero, with a zero (not
+    NaN) gradient there, and rows or columns that are all ``-inf`` allowed."""
+    peak_a = jnp.max(log_a, axis=-1, keepdims=True)
+    peak_a = jax.lax.stop_gradient(jnp.where(jnp.isfinite(peak_a), peak_a, 0.0))
+    peak_b = jnp.max(log_b, axis=-2, keepdims=True)
+    peak_b = jax.lax.stop_gradient(jnp.where(jnp.isfinite(peak_b), peak_b, 0.0))
+    p = jnp.exp(log_a - peak_a) @ jnp.exp(log_b - peak_b)
+    pos = p > 0
+    return jnp.where(pos, jnp.log(jnp.where(pos, p, 1.0)), -jnp.inf) + peak_a + peak_b
 
 
 def _bank_mode_ratio(prior_log_weights: Array, mode_beliefs: tuple[Categorical, ...]) -> Array:
