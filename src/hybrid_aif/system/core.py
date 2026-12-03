@@ -3205,7 +3205,9 @@ class System(eqx.Module):
         exact Gaussian-sum conditioning for a mixture-carried state factor, with a mode-parent
         evidence message under ``mixture_schedule="mode_aligned"``; and grow-then-reduce
         conditioning for a switching LG modality (categorical mode parents after the observed state
-        factor in ``A_deps``), under either schedule. A modality that observes a mixture-carried
+        factor in ``A_deps``), under either schedule; under ``"mode_aligned"``, on a factor with
+        mode parents of its own, it reads the factor's banks and the factor stays bank-aligned
+        (``docs/design/mixture-filtering.md``). A modality that observes a mixture-carried
         state factor directly (one whose *transition* switches) raises under ``"runnalls"`` and
         needs ``"mode_aligned"``. An ``MLPConditional`` likelihood on a continuous state factor is
         read as a linear-Gaussian modality, linearised at the current belief by its

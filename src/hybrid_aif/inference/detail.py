@@ -31,12 +31,15 @@ class InferenceDetail(eqx.Module):
     #: Per modality, a ``MixtureGaussian`` or ``None``. For a switching linear-Gaussian modality:
     #: the grown ``K·M`` mixture before padding and reduction, its components pairing a mode
     #: configuration with a prior component: the mode-conditional posterior the reduced belief no
-    #: longer carries.
+    #: longer carries. On a mixture whose banks are the factor's own mode parents
+    #: (``mode_aligned``), a pair whose bank and mode disagree on a parent both read is dead.
     pre_reduce: PerNode
     #: Per modality, an array or ``None``. For a switching linear-Gaussian modality: the
     #: integrated log-evidence per mode configuration (the boundary message read before
-    #: reduction). For a linear-Gaussian modality on a mode-aligned mixture: the per-component
-    #: observation log-likelihoods that formed the mode message.
+    #: reduction); on a mixture whose banks are the factor's own mode parents, ``log p(y | j)``
+    #: read from the banks, the own parents the modality does not read marginalised at their
+    #: beliefs. For a non-switching linear-Gaussian modality on a mode-aligned mixture: the
+    #: per-component observation log-likelihoods that formed the mode message.
     mode_log_evidence: PerNode
     #: Per modality, an array or ``None``. For any linear-Gaussian modality: the integrated
     #: ``log p(y)`` under the beliefs the tick holds before this modality's message (after the

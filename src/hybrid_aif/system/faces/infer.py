@@ -20,10 +20,14 @@ from hybrid_aif.inference.linear_gaussian import condition
 from hybrid_aif.inference.linearise import linear_model
 from hybrid_aif.inference.mixture_filter import (
     _per_mode,
+    bank_aligned_posterior,
+    bank_evidence_message,
+    bank_pair_weights,
+    bank_prior_log_weights,
+    bank_switching_message,
     condition_mixture_components,
     condition_mixture_switching_components,
-    mode_bank_evidence,
-    mode_evidence_message,
+    fit_banks,
     switching_mode_message,
 )
 from hybrid_aif.objectives import continuous as _continuous
@@ -227,21 +231,25 @@ def _observation_model(system, a, m: int, q, out, priors, families, s: int, pres
 def _joint_weights(system, q, out, axes: tuple[int, ...], f: int) -> Array:
     """The ``(K, M)`` weight of each (component, mode configuration) pair under the belief.
 
-    A Gaussian weighs one. A mixture's components weigh by their weights; where the modes are
-    the factor's own mode parents (mode-aligned banks) a component holds its bank's
-    configuration, otherwise the configurations weigh by the mode beliefs.
+    A Gaussian weighs one. A mixture's components weigh by their weights; where the factor's
+    own mode parents own its slots (mode-aligned banks), a pair weighs only when the component's
+    bank and the configuration agree on the parents both read, the configuration's parents
+    outside the factor's own weighing by their beliefs (:func:`~hybrid_aif.inference.
+    mixture_filter.bank_pair_weights`); otherwise the configurations weigh by the mode beliefs.
     """
     if not isinstance(q, MixtureGaussian):
         return jnp.ones((1, 1), q.loc.dtype)
     w = jax.nn.softmax(q.log_weights, axis=-1)
     if not axes:
         return w[:, None]
-    n_modes = math.prod(out[g].probs.shape[-1] for g in axes)
     own = tuple(g for g in system._B[f] if g < len(out) and isinstance(out[g], Categorical))
     k = w.shape[-1]
-    if own == axes and system.mixture_schedule == "mode_aligned" and k % n_modes == 0:
-        bank = jnp.arange(k) // (k // n_modes)
-        return w[:, None] * (bank[:, None] == jnp.arange(n_modes)[None, :])
+    n_banks = math.prod(out[g].probs.shape[-1] for g in own)
+    if own and system.mixture_schedule == "mode_aligned" and k % n_banks == 0:
+        union = own + tuple(g for g in axes if g not in own)
+        return bank_pair_weights(
+            w, tuple(out[g] for g in union), len(own), tuple(union.index(g) for g in axes)
+        )
     q_modes = jax.nn.softmax(_hybrid._mode_log_weights(tuple(out[g] for g in axes)), axis=-1)
     return w[:, None] * q_modes[None, :]
 
@@ -298,9 +306,13 @@ def _condition_mixture(system, out: list, f: int, H, c, R_chol, y, who: str, fam
     ``R_chol`` are each one array for every component or one per component (``(K, d_obs, d)``,
     ``(K, d_obs)``, and a :class:`~hybrid_aif.inference.linear_gaussian.DiagonalNoise` of scale
     ``(K, d_obs)``: a linearised neural modality reads each component at its own mean, and its
-    components are conditioned in state space). Where the state factor has
-    categorical mode parents, their beliefs in ``out`` are replaced by the mode evidence message
-    and the returned log evidence reads the mode belief the tabular stage left. Returns
+    components are conditioned in state space). Where the state factor has categorical mode
+    parents, the mode prior is the banks' joint brought up to date by the parents' beliefs in
+    ``out`` as they stand when the modality is read (:func:`~hybrid_aif.inference.
+    mixture_filter.bank_mode_prior`); each bank enters at it with its within-bank weights, so
+    the posterior's bank masses are the joint mode posterior, the parents' beliefs are replaced
+    by its marginals, and the returned log evidence is that joint's total (with the prior's
+    normaliser, :func:`~hybrid_aif.inference.mixture_filter.bank_mode_log_normaliser`). Returns
     ``(posterior, log_evidence, per_component_loglik or None)``; the caller stores the posterior.
     """
     if system.mixture_schedule != "mode_aligned":
@@ -311,21 +323,21 @@ def _condition_mixture(system, out: list, f: int, H, c, R_chol, y, who: str, fam
             'destroys). Declare System(mixture_schedule="mode_aligned") to enable it.'
         )
     q = out[f]
-    posterior, log_ev, ll = condition_mixture_components(q, H, c, R_chol, y)
     mode_parents = tuple(g for g in system._B[f] if families[g] == _hybrid.CATEGORICAL)
     if not mode_parents:
+        posterior, log_ev, ll = condition_mixture_components(q, H, c, R_chol, y)
         return posterior, log_ev, None
     mode_beliefs = tuple(out[g] for g in mode_parents)
-    # the evidence of y reads the mode belief the tabular stage left, as the
-    # switching path does, not the mixture's own bank masses, which still carry
-    # the prior mode mass
-    n_modes = 1
-    for b in mode_beliefs:
-        n_modes *= b.probs.shape[-1]
-    log_ev = jax.scipy.special.logsumexp(
-        _hybrid._mode_log_weights(mode_beliefs) + mode_bank_evidence(q.log_weights, ll, n_modes)
+    # each bank enters at its mode prior W' (the bank joint brought up to date by the parents'
+    # beliefs) with its within-bank weights, so the posterior's bank masses are the joint mode
+    # posterior
+    banked = MixtureGaussian(
+        log_weights=bank_prior_log_weights(q.log_weights, mode_beliefs),
+        means=q.means,
+        chols=q.chols,
     )
-    updated = mode_evidence_message(mode_beliefs, q.log_weights, ll)
+    posterior, _, ll = condition_mixture_components(banked, H, c, R_chol, y)
+    updated, log_ev = bank_evidence_message(q.log_weights, mode_beliefs, ll)
     for g, q_mode in zip(mode_parents, updated, strict=True):
         out[g] = q_mode
     return posterior, log_ev, ll
@@ -760,8 +772,14 @@ def _infer_states_expected(
             before = list(out)
             if obs_parents:
                 #  the switching update pads the factor to the static budget, so its
-                #  absence must leave the factor at the SAME shape: the prior, padded
-                before[f] = _hybrid.pad_mixture(before[f], system.mixture_k)
+                #  absence must leave the factor at the SAME shape: the prior, brought to the
+                #  budget (within each bank where the factor's own mode parents own its slots)
+                own = tuple(g for g in system._B[f] if families[g] == _hybrid.CATEGORICAL)
+                n_banks = math.prod(out[g].probs.shape[-1] for g in own)
+                if own and system.mixture_schedule == "mode_aligned":
+                    before[f] = fit_banks(before[f], system.mixture_k, n_banks)
+                else:
+                    before[f] = _hybrid.pad_mixture(before[f], system.mixture_k)
             if present is False:
                 out = before  # statically absent: the factors keep their priors
                 continue
@@ -772,9 +790,10 @@ def _infer_states_expected(
                 system, a, m, out[f], out, priors, families, s, present
             )
         if obs_parents:
-            # Switching observation: grow the factor to K*M, read the mode message from
-            # the grown weights before reducing (so no mode-owned slots are needed;
-            # mixture-filtering.md Guidance)
+            # Switching observation: grow the factor to K*M and read the mode message from the
+            # grown weights before reducing; a factor whose own mode parents own its slots
+            # (mode-aligned banks) reads its banks and stays bank-aligned (mixture-filtering.md
+            # Guidance and the note on a switching modality on a mode-aligned mixture)
             q = out[f]
             mode_lp = _hybrid._mode_log_weights(tuple(out[g] for g in obs_parents))
             if neural:
@@ -785,31 +804,34 @@ def _infer_states_expected(
                 grown, per_mode_ev, ll_km = condition_mixture_switching_components(
                     q, a.H, a.c, a.R_chol, observations[m], mode_lp
                 )
+            own_modes = tuple(g for g in system._B[f] if families[g] == _hybrid.CATEGORICAL)
+            if own_modes and system.mixture_schedule == "mode_aligned":
+                #  the factor's banks are its own mode parents: each (component, modality mode)
+                #  pair whose bank and mode agree on the parents both read is scored, and every
+                #  parent of either takes its marginal of the joint mode posterior
+                union = own_modes + tuple(g for g in obs_parents if g not in own_modes)
+                obs_axes = tuple(union.index(g) for g in obs_parents)
+                updated, log_ev[m], per_mode_ev, pair_lw = bank_switching_message(
+                    tuple(out[g] for g in union), len(own_modes), obs_axes, q.log_weights, ll_km
+                )
+                for g, q_mode in zip(union, updated, strict=True):
+                    out[g] = q_mode
+                grown = MixtureGaussian(
+                    log_weights=pair_lw.reshape(-1), means=grown.means, chols=grown.chols
+                )
+                pre_reduce[m], mode_log_ev[m] = grown, per_mode_ev
+                sizes = tuple(out[g].probs.shape[-1] for g in union)
+                out[f] = bank_aligned_posterior(
+                    grown, sizes, len(own_modes), obs_axes, system.mixture_k
+                )
+                out, log_ev[m] = _present_select(present, out, before, log_ev[m])
+                evidence_terms[m] = log_ev[m]
+                continue
             updated = switching_mode_message(tuple(out[g] for g in obs_parents), per_mode_ev)
             for g, q_mode in zip(obs_parents, updated, strict=True):
                 out[g] = q_mode
             pre_reduce[m], mode_log_ev[m] = grown, per_mode_ev
             log_ev[m] = jax.scipy.special.logsumexp(mode_lp + per_mode_ev)
-            own_modes = tuple(g for g in system._B[f] if families[g] == _hybrid.CATEGORICAL)
-            disjoint = not any(g in obs_parents for g in own_modes)
-            if own_modes and disjoint and system.mixture_schedule == "mode_aligned":
-                #  the factor's own mode parents, none of which the channel reads, take the
-                #  evidence as the non-switching update sends it: per component, the channel's
-                #  modes marginalised at their belief; a channel that reads one of them sends
-                #  its own mode message and the banks are not read
-                ll = jax.scipy.special.logsumexp(mode_lp + ll_km, axis=-1)
-                mode_beliefs = tuple(out[g] for g in own_modes)
-                n_modes = 1
-                for b in mode_beliefs:
-                    n_modes *= b.probs.shape[-1]
-                log_ev[m] = jax.scipy.special.logsumexp(
-                    _hybrid._mode_log_weights(mode_beliefs)
-                    + mode_bank_evidence(q.log_weights, ll, n_modes)
-                )
-                for g, q_mode in zip(
-                    own_modes, mode_evidence_message(mode_beliefs, q.log_weights, ll), strict=True
-                ):
-                    out[g] = q_mode
             out[f] = _hybrid.pad_mixture(grown, system.mixture_k)
             out, log_ev[m] = _present_select(present, out, before, log_ev[m])
             evidence_terms[m] = log_ev[m]

@@ -314,11 +314,18 @@ def _log_det(covs: Array) -> Array:
     return 2.0 * jnp.sum(jnp.log(jnp.diagonal(chol, axis1=-2, axis2=-1)), axis=-1)
 
 
+def _log_pair_mass(lw_i: Array, lw_j: Array) -> Array:
+    """``logaddexp(lw_i, lw_j)``, ``-inf`` for a dead-dead pair with a zero (not NaN) gradient."""
+    both = jnp.isneginf(lw_i) & jnp.isneginf(lw_j)
+    total = jnp.logaddexp(jnp.where(both, 0.0, lw_i), jnp.where(both, 0.0, lw_j))
+    return jnp.where(both, -jnp.inf, total)
+
+
 def _merge_moments(
     lw_i: Array, lw_j: Array, mu_i: Array, mu_j: Array, cov_i: Array, cov_j: Array
 ) -> tuple[Array, Array, Array]:
     """Moment-matched pair merge; ratios guarded so dead-dead pairs stay NaN-free."""
-    lw_sum = jnp.logaddexp(lw_i, lw_j)
+    lw_sum = _log_pair_mass(lw_i, lw_j)
     finite = jnp.isfinite(lw_sum)
     r_i = jnp.where(finite, jnp.exp(lw_i - jnp.where(finite, lw_sum, 0.0)), 0.5)
     r_j = 1.0 - r_i
@@ -339,7 +346,7 @@ def _pair_cost(lw_i, lw_j, mu_i, mu_j, cov_i, cov_j, ld_i, ld_j) -> Array:
 def _merge_ratio(lw_i: Array, lw_j: Array) -> Array:
     """The weight share ``w_i / (w_i + w_j)`` :func:`_merge_moments` merges by (one half for a
     dead-dead pair)."""
-    lw_sum = jnp.logaddexp(lw_i, lw_j)
+    lw_sum = _log_pair_mass(lw_i, lw_j)
     finite = jnp.isfinite(lw_sum)
     return jnp.where(finite, jnp.exp(lw_i - jnp.where(finite, lw_sum, 0.0)), 0.5)
 
@@ -433,8 +440,11 @@ def _mode_aligned_reduce(
     g_lw = log_w.reshape(per_in, num_modes).T
     g_means = jnp.swapaxes(means.reshape(per_in, num_modes, -1), 0, 1)
     g_chols = jnp.swapaxes(chols.reshape(per_in, num_modes, *chols.shape[-2:]), 0, 1)
-    mass = logsumexp(g_lw, axis=-1)  # group total log-mass (may be -inf if fully dead)
-    offset = jnp.where(jnp.isfinite(mass), mass, 0.0)
+    # group total log-mass; a fully dead group is offset by zero, with a zero (not NaN) gradient
+    dead_group = jnp.all(jnp.isneginf(g_lw), axis=-1)
+    offset = jnp.where(
+        dead_group, 0.0, logsumexp(jnp.where(dead_group[:, None], 0.0, g_lw), axis=-1)
+    )
     if aux is None:
         red_lw, red_means, red_covs = jax.vmap(partial(_runnalls_merge, k=per_out))(
             g_lw - offset[:, None], g_means, g_chols

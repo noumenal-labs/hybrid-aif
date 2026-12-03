@@ -174,11 +174,12 @@ def test_each_component_takes_the_kalman_update_at_its_own_noise(level):
             np.asarray(posterior["x"].chols[k]), np.asarray(want.chol), atol=1e-5
         )
         log_marginals.append(float(log_marginal))
-    joint = np.asarray(jax.nn.log_softmax(prior.log_weights)) + np.asarray(log_marginals)
-    evidence = float(jax.scipy.special.logsumexp(joint))
-    np.testing.assert_allclose(np.asarray(posterior["x"].log_weights), joint - evidence, atol=1e-5)
-    #  one bank per terrain level: the mode message is the prior times each bank's evidence
+    #  one bank per terrain level: a bank's weight and the mode message are both the terrain
+    #  belief times the bank's evidence
     mode = np.asarray(beliefs["terrain"].log_probs) + np.asarray(log_marginals)
+    np.testing.assert_allclose(
+        np.asarray(posterior["x"].log_weights), np.asarray(jax.nn.log_softmax(mode)), atol=1e-5
+    )
     np.testing.assert_allclose(
         np.asarray(posterior["terrain"].probs), np.asarray(jax.nn.softmax(mode)), atol=1e-5
     )

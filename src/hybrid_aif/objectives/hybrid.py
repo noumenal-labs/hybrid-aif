@@ -74,6 +74,7 @@ from hybrid_aif.factors import (
 from hybrid_aif.inference.emission import is_emission
 from hybrid_aif.inference.linear_gaussian import DiagonalNoise, condition_on_expected, predict
 from hybrid_aif.inference.linearise import linear_model
+from hybrid_aif.inference.mixture_filter import _joint_log_probs
 from hybrid_aif.inference.mixture_rollout import propagate
 from hybrid_aif.interval import Interval
 from hybrid_aif.objectives import registry
@@ -1594,11 +1595,7 @@ def _step_pair(
 
 def _mode_log_weights(parent_beliefs: tuple[Categorical, ...]) -> Array:
     """Joint log mode weights over the discrete parents, flattened row-major."""
-    lw = parent_beliefs[0].log_probs
-    for b in parent_beliefs[1:]:
-        lw = lw[..., :, None] + b.log_probs[..., None, :]
-        lw = lw.reshape(lw.shape[:-2] + (-1,))
-    return lw
+    return _joint_log_probs(parent_beliefs)
 
 
 def _mixture_step(

@@ -56,19 +56,40 @@ report promised.
 
 For an LG modality observing a mixture-carried factor:
 
-- factor posterior: `condition_mixture` on the (predicted) prior — exact.
+- factor posterior: `condition_mixture` on the (predicted) prior — exact. Where the factor has
+  declared discrete mode parents and the schedule is `mode_aligned`, there is one joint
+  `p(c, x) = p(c) p(x | c)`: `p(x | c)` is bank `c`, its components at their within-bank
+  weights, and `p(c)` is stored twice, as the bank masses `W(c)` (a joint over the parents)
+  and as the parents' categorical beliefs `q_g` (its marginals). The banks have received every
+  Gaussian message of this factor; the beliefs have also received the messages from elsewhere
+  (the tabular stage, other factors' modalities). The mode prior of an update is the bank
+  joint brought up to date by what each parent has learned from elsewhere,
+  `W'(c) ∝ W(c) · Π_g q_g(c_g) / W_g(c_g)` (`W_g` the marginal of `W` over parent `g`; a
+  parent level whose banks hold no components contributes zero), normalised: with one parent
+  `W' = q` on the levels that hold components, and with beliefs equal to the banks' marginals
+  `W' = W`. Each bank enters the update at `W'(c)` with its within-bank weights, so after the
+  update the banks' masses are the joint mode posterior over the parents. The normaliser of
+  `W'` (`log Σ_c W(c) Π_g q_g(c_g) / W_g(c_g)`, `W` normalised) enters the modality's log
+  evidence: it is zero for one parent whose every level with belief has components and for
+  beliefs equal to the banks' marginals, and a level that has belief but no components lowers
+  the evidence by the log of the belief mass that has components.
 - if the factor has a declared discrete mode parent AND the schedule is
   `mode_aligned`: the mode posterior updates from bank evidence —
-  `q(mode=j) ∝ q_prior(mode=j) · exp(log_evidence_j)` with per-bank
-  log-evidence from the mode-j component group, where `log_evidence_j`
-  is the bank's **within-group-normalized** evidence `log p(y | mode=j)`
-  (build-time correction: the carried mixture weights already encode the
-  mode prior mass, so unnormalized bank evidence would double-count it —
-  caught in implementation, verified by parity at ~6e-8). One sweep, declaration
-  order, documented as structured mean-field (exact for a single LG
-  modality on one factor; fixed order otherwise). This is the
-  integrated-evidence-up boundary message the brief calls "the duct tape
-  that is the product".
+  `q(mode=c) ∝ W'(c) · p(y | mode=c)`, `p(y | mode=c)` the bank's
+  **within-group-normalized** evidence, so the prior mass enters once; each parent takes its
+  marginal of that joint, and the modality's log evidence is its total plus the normaliser
+  above. For one mixture factor with any number of own parents and correlated banks, tabular
+  messages each on one own parent, and any number and order of Gaussian modalities on the
+  factor, the parents' posteriors, the factor posterior and the total log evidence are the
+  exact joint's. Three cases are not: a message from elsewhere that couples two own parents (a
+  tabular modality reading both), since the parents' beliefs are stored as marginals and the
+  correlation among the parents lives in the banks only; a parent outside the factor's own,
+  read by a switching modality, which receives that modality's message only, so a later
+  Gaussian modality on the same factor sends it none and its belief lacks that evidence (the
+  factor's banks, the own parents and the evidence stay exact); and an own parent shared with
+  another factor, whose message from that factor reaches this factor's banks and its other own
+  parents only at this factor's next update. This is the integrated-evidence-up boundary
+  message the brief calls "the duct tape that is the product".
 - the `NotImplementedError` remains only for genuinely unsupported
   shapes: mixture evidence under `runnalls` scheduling (alignment lost —
   the error says to declare `mode_aligned`), and non-LG modalities on
@@ -201,18 +222,33 @@ easier than phase 2 and does not lift family purity.*
 
 *Note (2026-11-28): a switching modality on a mode-aligned mixture.* Take a mixture-carried
 factor under `mixture_schedule="mode_aligned"` that has categorical mode parents of its own (the
-state factors its transition switches on), and a switching linear-Gaussian modality that
-observes it. Where the modality reads none of the factor's mode parents (a modality whose mode
-parents are action nodes is the case), those parents receive the evidence message the
-non-switching update sends, per component, with the modality's modes marginalised at their
-belief, and the modality's log evidence is read under the mode belief the tabular stage left. A
-modality over action nodes then gives the same factor, mode and evidence posteriors with or
-without a noise map, when the nodes' beliefs are points.
-Where the modality reads one of the factor's own mode parents, it sends its own switching mode
-message, which does not read the mixture's per-mode banks, so the mode posterior and the log
-evidence are not those of the exact joint. That case is a known gap and is not built; it holds
-for the overlapping parent when the modality reads only some of the factor's mode parents.
-Under `"runnalls"`, and for a factor with no mode parents of its own, neither case arises.
+state factors its transition switches on), so its banks are their configurations, and a
+switching linear-Gaussian modality that observes it, whose mode parents may share some, all or
+none of the factor's. A (component, modality mode) pair is live only when the component's bank
+and the mode agree on the parents both read; with none shared every pair is live. Each
+configuration of the two parent sets together is scored by its bank's within-bank-normalised
+evidence under its modality mode, a bank with no components scoring zero, and is weighed by the
+mode prior of D3 for the factor's own parents, `W'`, times the beliefs of the modality's
+parents outside them; every parent of either set takes its marginal of that joint mode
+posterior, the modality's log evidence is the joint's total, and its per-mode evidence is
+`log p(y | j)` with the own parents it does not read at `W'` given the ones it reads. The
+factor posterior keeps the live pairs bank by bank, each pair weighed by `W'` of its bank, its
+component's within-bank weight, the beliefs of the modality's parents outside the factor's
+own, and its likelihood, so each bank's posterior mass is its configuration's joint mode
+posterior, and the per-mode counts the learning statistics read from the grown pairs are the
+modality parents' joint posterior. Where a bank's live pairs fit its `mixture_k // M` slots
+they keep their grow order, so with the modality's parents all among the factor's own and
+`mixture_k` equal to the factor's component count each component keeps its slot, and a bank
+with fewer pairs is padded with dead slots; otherwise each bank's pairs are reduced within the
+bank to its slots. A modality read afterwards therefore reads the banks, and successive
+Gaussian modalities in one tick, switching or not and in either order, give the exact joint
+under D3's conditions, the modality's log evidence including the normaliser of `W'`. A parent
+outside the factor's own takes the message of the switching modality that reads it and none
+from a Gaussian modality read later on the factor, so its belief lacks the later evidence. An absent switching modality leaves the factor at its prior, brought to
+the budget within each bank. A modality over action nodes gives the same factor, mode and
+evidence posteriors with or without a noise map, when the nodes' beliefs are points. Under
+`"runnalls"`, and for a factor with no mode parents of its own, the mixture carries no banks
+and the modality's mode message reads the whole mixture.
 
 ## Out of scope (phase 2+)
 

@@ -45,6 +45,7 @@ from hybrid_aif.factors import (
     lg_point,
 )
 from hybrid_aif.inference.linear_gaussian import DiagonalNoise
+from hybrid_aif.inference.mixture_filter import _joint_log_probs
 from hybrid_aif.interval import Interval
 from hybrid_aif.objectives.base import INFOGAIN, TermTree
 from hybrid_aif.objectives.discrete import _block_names, _check_mask, _full, risk, terminal_risk
@@ -1165,11 +1166,7 @@ def state_info_gain(
 
 def _joint_mode_log_probs(parents: tuple[Categorical, ...]) -> Array:
     """Joint mode log-belief over the discrete parents, flattened row-major ``(..., M)``."""
-    joint = parents[0].log_probs
-    for b in parents[1:]:
-        joint = joint[..., :, None] + b.log_probs[..., None, :]
-        joint = joint.reshape(joint.shape[:-2] + (-1,))
-    return joint
+    return _joint_log_probs(parents)
 
 
 #: Draws of a matrix-normal inverse-Wishart posterior :func:`param_info_gain` averages over.
