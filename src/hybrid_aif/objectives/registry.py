@@ -115,7 +115,10 @@ class Statics(NamedTuple):
     modality (``A_deps`` order; ``None`` = the whole dependency set), empty when
     every channel is scored over its whole set. ``dims`` holds, per factor, the
     selected dimensions of a Gaussian-carried factor (positions; ``None`` = the
-    whole factor), empty when no factor is selected in part. ``policy_len`` is the System's
+    whole factor), empty when no factor is selected in part. ``own_modes`` holds, per factor,
+    its own mode parents where its mixture lies in mode-owned banks (empty otherwise; the
+    whole tuple empty when no factor does), which a switching modality's pairs read
+    (:func:`~hybrid_aif.objectives.continuous.switching_modes`). ``policy_len`` is the System's
     declared plan length; ``horizon`` is the length of the plan actually being
     scored (``policies.shape[1]``, or ``imagine``'s ``horizon``), which a row
     indexing by step sizes its per-step tables to.
@@ -144,6 +147,7 @@ class Statics(NamedTuple):
     key: object | None = None  # a PRNG key for rows that roll a model: None = expected rollout
     selected: tuple = ()  # per-modality parent masks for state info gain (V9); () = all full
     dims: tuple = ()  # per-factor selected dimensions (V10); () = every factor whole
+    own_modes: tuple = ()  # per factor, its own mode parents where its mixture lies in banks
 
 
 class StepContext(NamedTuple):
@@ -458,7 +462,14 @@ def _state_linear_gaussian(st: Statics) -> Step:
                 ),
                 pick(A),
                 pick(names),
-                mode_beliefs=tuple(tuple(ctx.qs[g] for g in A_deps[index[i]][1:]) for i in rest),
+                mode_beliefs=tuple(
+                    continuous.switching_modes(
+                        ctx.qs,
+                        A_deps[index[i]],
+                        st.own_modes[A_deps[index[i]][0]] if st.own_modes else (),
+                    )
+                    for i in rest
+                ),
                 selected=pick(masks),
                 dims=pick(dims),
             )[INFOGAIN]

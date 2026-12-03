@@ -535,15 +535,25 @@ def _canonical(system: System, params: SystemParams, beliefs: Mapping[str, Belie
     """``beliefs`` in the form a planning mind carries from round to round: each state factor
     carried as a mixture (a mode-coupled continuous factor) brought to exactly ``mixture_k``
     components, padded with zero-weight ones (``pad_mixture``), so the carry has one form from
-    the reset on; inference, the propagation and the reduction are invariant to the padding."""
+    the reset on; inference, the propagation and the reduction are invariant to the padding. A
+    factor whose mixture lies in mode-owned banks over its own mode parents is brought to the
+    budget within its banks (:func:`~hybrid_aif.objectives.hybrid.banked_mixture`)."""
     if not system.mixture_k or system._is_amortized(system._p(params)):
         return dict(beliefs)
     held = system._params_in(params, "plan")
     families = system._families(held)
     names = system._table.state_names
+    own_modes = _hybrid.bank_parents(system._B, families, system.mixture_schedule)
     out = dict(beliefs)
-    for name, family in zip(names, families, strict=True):
-        if family == _hybrid.MIXTURE and name in out:
+    for f, (name, family) in enumerate(zip(names, families, strict=True)):
+        if family != _hybrid.MIXTURE or name not in out:
+            continue
+        own = tuple(names[g] for g in own_modes[f])
+        if own and all(g in out for g in own):
+            out[name] = _hybrid.banked_mixture(
+                out[name], system.mixture_k, tuple(out[g] for g in own)
+            )
+        else:
             out[name] = _hybrid.as_mixture(out[name], system.mixture_k)
     return out
 

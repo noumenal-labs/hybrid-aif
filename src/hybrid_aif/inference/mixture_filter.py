@@ -8,8 +8,9 @@ Under mode-aligned scheduling, a factor's own mode parents own contiguous banks 
 parents' beliefs), :func:`bank_prior_log_weights` the components' weights under it, and
 :func:`bank_evidence_message` the non-switching message to the parents;
 :func:`bank_switching_message` and :func:`bank_aligned_posterior` condition such a factor on a
-switching observation. The switching functions condition a mixture without banks on a
-mode-dependent observation model.
+switching observation, and :func:`bank_pair_log_weights` weighs its (component, modality mode)
+pairs for a switching observation's predictive. The switching functions condition a mixture
+without banks on a mode-dependent observation model.
 
 Design: docs/design/mixture-filtering.md D1, D3, Phase 1.5 addendum
 """
@@ -477,6 +478,32 @@ def bank_pair_weights(
     return jnp.where(live, weights[:, None] * extra[None, :], 0.0)
 
 
+def bank_pair_log_weights(
+    prior_log_weights: Array,
+    union_beliefs: tuple[Categorical, ...],
+    n_own: int,
+    obs_axes: tuple[int, ...],
+) -> Array:
+    """The ``(K, M_P)`` log-weight of each (component, modality configuration) pair of a mixture
+    in mode-owned banks, under the joint the banks and the beliefs describe: the component's
+    weight under the mode prior (:func:`bank_prior_log_weights`, ``log W'`` of its bank plus its
+    within-bank weight) where its bank and the configuration agree on the parents both read,
+    plus the log-beliefs of the modality's parents outside the factor's own; ``-inf`` elsewhere.
+    Normalised over both axes. ``union_beliefs``, ``n_own`` and ``obs_axes`` are as
+    :func:`bank_switching_message` takes them. Unbatched."""
+    sizes = tuple(b.probs.shape[-1] for b in union_beliefs)
+    t = _BankTables(sizes, n_own, obs_axes, prior_log_weights.shape[-1])
+    banked = bank_prior_log_weights(prior_log_weights, union_beliefs[:n_own])  # (K,)
+    extra_lp = jnp.zeros((t.n_obs,), banked.dtype)
+    for i, a in enumerate(obs_axes):
+        if a >= n_own:
+            extra_lp = extra_lp + union_beliefs[a].log_probs[t.obs_grid[:, i]]
+    live = np.repeat(t.consistent, t.per_bank, axis=0)  # (K, M_P)
+    pair_lw = jnp.where(live, banked[:, None] + extra_lp[None, :], -jnp.inf)
+    total = _logsumexp(pair_lw, axis=(-2, -1))
+    return pair_lw - jnp.where(jnp.isneginf(total), 0.0, total)
+
+
 def bank_aligned_posterior(
     grown: MixtureGaussian,
     sizes: tuple[int, ...],
@@ -509,7 +536,8 @@ def fit_banks(m: MixtureGaussian, budget: int, n_banks: int) -> MixtureGaussian:
     its ``budget // n_banks`` slots is padded with dead slots (``-inf`` log-weight, the bank's
     first slot's moments), a bank with more is reduced by Runnalls within the bank
     (:meth:`MixtureGaussian.reduce_mode_aligned`), and one with exactly that many is kept in
-    order. Unbatched; the component count and ``budget`` must be multiples of ``n_banks``."""
+    order. Batch axes broadcast through; the component count and ``budget`` must be multiples of
+    ``n_banks``."""
     k = m.num_components
     if k % n_banks != 0 or budget % n_banks != 0:
         raise ValueError(
@@ -523,7 +551,9 @@ def fit_banks(m: MixtureGaussian, budget: int, n_banks: int) -> MixtureGaussian:
     if per_in > per_out:
         order = slots.T.reshape(-1)  # component-major over the banks: slot i * M + c is bank c's
         grouped = MixtureGaussian(
-            log_weights=m.log_weights[order], means=m.means[order], chols=m.chols[order]
+            log_weights=m.log_weights[..., order],
+            means=m.means[..., order, :],
+            chols=m.chols[..., order, :, :],
         )
         return grouped.reduce_mode_aligned(budget, n_banks)
     order = np.concatenate([slots, np.repeat(slots[:, :1], per_out - per_in, axis=1)], axis=1)
@@ -531,9 +561,9 @@ def fit_banks(m: MixtureGaussian, budget: int, n_banks: int) -> MixtureGaussian:
     dead[:, per_in:] = True
     order, dead = order.reshape(-1), dead.reshape(-1)
     return MixtureGaussian(
-        log_weights=jnp.where(dead, -jnp.inf, m.log_weights[order]),
-        means=m.means[order],
-        chols=m.chols[order],
+        log_weights=jnp.where(dead, -jnp.inf, m.log_weights[..., order]),
+        means=m.means[..., order, :],
+        chols=m.chols[..., order, :, :],
     )
 
 

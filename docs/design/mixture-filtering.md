@@ -250,6 +250,32 @@ evidence posteriors with or without a noise map, when the nodes' beliefs are poi
 `"runnalls"`, and for a factor with no mode parents of its own, the mixture carries no banks
 and the modality's mode message reads the whole mixture.
 
+*Note (2026-12-02): prediction and the planner's predictive on a mode-aligned mixture.* The
+factor of the note above is a cluster: it holds a joint over its own mode parents and its state,
+and each parent is a variable other holders have beliefs about too. The two agree once messages
+are delivered: `W'` of D3 is the cluster absorbing a parent's newer marginal over its older one,
+and after a bank update each own parent's belief is the banks' marginal. Prediction keeps the
+joint. The exact step is `p(c', x') = Σ_c ∫ p(c' | c) p(x' | x, c') p(c) p(x | c)`, so component
+`k` grows into new mode `c'` with weight `w_k · T(c' | c(k))`: `w_k` its weight with its bank at
+`W'`, `c(k)` its bank, and `T` the product of the own parents' transitions, each read at the old
+levels of those of its parents that are among the factor's own (taken from the bank) and at the
+beliefs of its other parents. A parent whose transition reads none of the factor's own keeps its
+predicted marginal, and the step is the one before this note. An own parent whose transition
+reads one takes the predicted banks' marginal as its belief, and the counts a plan learns for
+its transition read its own-parent levels jointly from the banks; a parent that is an own parent
+of two such factors keeps the mean-field step and counts. A prior that is a Gaussian, or a
+mixture whose component count is not a multiple of the configuration count, is independent of
+the modes, and each bank takes all of it at its configuration's joint belief. The planner's
+predictive of a switching modality weighs a (component, modality mode) pair as the update does:
+the component's weight at `W'`, times the beliefs of the modality's parents outside the
+factor's own, on the pairs whose bank and mode agree, and zero elsewhere; the predictive
+entropy, the conditional entropy, the utility and the state information gain read that pair
+table. With the factor selected and an own parent unselected in a partial selection, the
+selected entropy is a guaranteed bracket rather than a value. Against enumeration the predicted
+banks, the parents' beliefs, the predictive density and a three-tick filter with nothing merged
+agree to rounding (`tests/test_mode_aligned_prediction.py`); the within-bank reduction, where a
+bank's grown components exceed its slots, is the approximation of D2.
+
 ## Out of scope (phase 2+)
 
 GMM-CAVI (learning-side), MNLR/PG-CAVI (discrete-given-continuous

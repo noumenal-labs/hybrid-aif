@@ -322,7 +322,13 @@ def replay(
     if not amortized and system._is_hybrid(params):
         #  the faces carry mixture factors at exactly mixture_k; the seed must too, or
         #  the scan's carry changes shape after the first tick
-        start = _hybrid.prepare_beliefs(start, system._families(params), system.mixture_k)
+        families = system._families(params)
+        start = _hybrid.prepare_beliefs(
+            start,
+            families,
+            system.mixture_k,
+            _hybrid.bank_parents(system._B, families, system.mixture_schedule),
+        )
     plan_keys = None if key is None else jax.random.split(key, T)
     out = _replay_core(
         system,

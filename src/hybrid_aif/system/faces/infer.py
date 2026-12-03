@@ -1076,5 +1076,8 @@ def _update_empirical_prior(
         space=system._space(params),
         cells=system._cell_parents(),
     )
-    pushed = transition(_hybrid.prepare_beliefs(beliefs, families, system.mixture_k), action)
+    own_modes = _hybrid.bank_parents(system._B, families, system.mixture_schedule)
+    pushed = transition(
+        _hybrid.prepare_beliefs(beliefs, families, system.mixture_k, own_modes), action
+    )
     return pushed if key is None else _sample.collapse_beliefs(pushed, key)

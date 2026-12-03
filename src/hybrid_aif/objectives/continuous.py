@@ -45,12 +45,17 @@ from hybrid_aif.factors import (
     lg_point,
 )
 from hybrid_aif.inference.linear_gaussian import DiagonalNoise
-from hybrid_aif.inference.mixture_filter import _joint_log_probs
+from hybrid_aif.inference.mixture_filter import (
+    _joint_log_probs,
+    _logsumexp,
+    bank_pair_log_weights,
+)
 from hybrid_aif.interval import Interval
 from hybrid_aif.objectives.base import INFOGAIN, TermTree
 from hybrid_aif.objectives.discrete import _block_names, _check_mask, _full, risk, terminal_risk
 
 __all__ = [
+    "BankedModes",
     "ComponentHead",
     "DiagonalNoiseObservation",
     "ambiguity",
@@ -75,6 +80,7 @@ __all__ = [
     "sub_block_obs_entropy",
     "sub_block_readings",
     "SubBlockReadings",
+    "switching_modes",
     "terminal_risk",
     "uncertainty",
 ]
@@ -603,11 +609,15 @@ class DiagonalNoiseObservation(LinearGaussianObservation):
 
 
 def _predictive_lowrank(
-    q: Gaussian | MixtureGaussian, head: ComponentHead, mode_logq: Array
+    q: Gaussian | MixtureGaussian,
+    head: ComponentHead,
+    mode_logq: Array,
+    log_pairs: Array | None = None,
 ) -> LowRankMixture:
     """The ``K·M`` predictive of a diagonal-noise :class:`ComponentHead` as a
     :class:`LowRankMixture`: component ``(k, j)`` is ``N(H_kj mu_k + c_kj, diag(sigma_kj²) +
-    U U^T)`` with ``U = H_kj L_k``, weight ``w_k q(mode = j)``, component-major like
+    U U^T)`` with ``U = H_kj L_k``, weight ``w_k q(mode = j)`` (or ``log_pairs`` ``(K, M)``,
+    as :func:`_predictive_obs_switching` takes it), component-major like
     :func:`_predictive_obs_switching`. No ``d_obs`` by ``d_obs`` array is formed."""
     m = q if isinstance(q, MixtureGaussian) else MixtureGaussian.from_gaussian(q)
     comps = m.components
@@ -616,10 +626,12 @@ def _predictive_lowrank(
     u = head.H @ comps.chol[..., :, None, :, :]  # (..., K, M, d_obs, d)
     diag = jnp.broadcast_to(head.R_diag**2, means.shape)
     u = jnp.broadcast_to(u, means.shape + u.shape[-1:])
-    log_w = m.log_weights[..., :, None] + mode_logq[..., None, :]
+    log_w = (
+        m.log_weights[..., :, None] + mode_logq[..., None, :] if log_pairs is None else log_pairs
+    )
     batch = means.shape[:-3]
     log_w = jnp.broadcast_to(log_w, batch + log_w.shape[-2:])
-    n = m.num_components * mode_logq.shape[-1]
+    n = m.num_components * log_w.shape[-1]
     d_obs, r = means.shape[-1], u.shape[-1]
     return LowRankMixture(
         log_weights=log_w.reshape(batch + (n,)),
@@ -657,6 +669,57 @@ def _flatten_modes(arr: Array, m: int, event_ndims: int) -> Array:
     return arr.reshape((m,) + event)
 
 
+class BankedModes(eqx.Module):
+    """A switching modality's mode parents read on a mixture-carried factor whose components lie
+    in mode-owned banks (``mixture_schedule="mode_aligned"``, the factor's own mode parents ``O``):
+    ``beliefs`` are the parents' beliefs in ``A_deps`` order, ``log_pairs`` the ``(K, M)``
+    normalised log-weight of each (component, joint configuration) pair
+    (:func:`~hybrid_aif.inference.mixture_filter.bank_pair_log_weights`), zero mass where the
+    component's bank and the configuration disagree on a parent both read, and ``own`` marks the
+    parents among ``O``. The readers of this module take it in place of the tuple of beliefs and
+    weigh the pairs by ``log_pairs`` instead of the product of the component weights and the
+    beliefs. Built by :func:`switching_modes`."""
+
+    beliefs: tuple[Categorical, ...]
+    log_pairs: Array
+    own: tuple[bool, ...] = eqx.field(static=True)
+
+
+def switching_modes(
+    qs: tuple, deps: tuple[int, ...], own: tuple[int, ...] = ()
+) -> tuple[Categorical, ...] | BankedModes:
+    """The mode parents of an LG modality with dependencies ``deps`` (``A_deps`` order: the
+    observed factor, then its categorical parents), read from the beliefs ``qs``: their beliefs,
+    or, where the observed factor's mixture lies in banks over its own mode parents ``own`` (empty:
+    it carries none) and its component count is a multiple of their configuration count, a
+    :class:`BankedModes`. Empty for a modality that does not switch."""
+    f, parents = deps[0], tuple(deps[1:])
+    beliefs = tuple(qs[g] for g in parents)
+    q = qs[f]
+    if not parents or not own or not isinstance(q, MixtureGaussian):
+        return beliefs
+    if q.num_components % math.prod(qs[g].probs.shape[-1] for g in own):
+        return beliefs
+    union = tuple(own) + tuple(g for g in parents if g not in own)
+    log_pairs = bank_pair_log_weights(
+        q.log_weights,
+        tuple(qs[g] for g in union),
+        len(own),
+        tuple(union.index(g) for g in parents),
+    )
+    return BankedModes(beliefs, log_pairs, tuple(g in own for g in parents))
+
+
+def _parents_of(mode_beliefs) -> tuple[Categorical, ...]:
+    """The parents' beliefs of a mode argument (a tuple of beliefs or a :class:`BankedModes`)."""
+    return mode_beliefs.beliefs if isinstance(mode_beliefs, BankedModes) else tuple(mode_beliefs)
+
+
+def _pairs_of(mode_beliefs) -> Array | None:
+    """The ``(K, M)`` pair log-weights of a :class:`BankedModes`, else ``None``."""
+    return mode_beliefs.log_pairs if isinstance(mode_beliefs, BankedModes) else None
+
+
 def _predictive_obs_switching(
     q: Gaussian | MixtureGaussian,
     H: Array,
@@ -664,16 +727,19 @@ def _predictive_obs_switching(
     R_chol: Array,
     mode_logq: Array,
     per_component: bool = False,
+    log_pairs: Array | None = None,
 ) -> MixtureGaussian:
     """Predictive observation density of a switching LG modality: the (K·M) mixture.
 
     Each ``(component k, mode j)`` gives ``N(H_j mu_k + c_j, H_j Sigma_k H_j^T +
     R_j)`` with weight ``w_k · q(mode=j)``; ``mode_logq`` is the joint mode
-    log-belief ``(..., M)``. Component-major layout (slot ``k*M + j``). With ``per_component``
-    the arrays already lead with ``(K, M)`` (a :class:`ComponentHead`).
+    log-belief ``(..., M)``. ``log_pairs`` ``(K, M)``, when given, replaces those weights by the
+    pairs' own (a mixture in mode-owned banks, :class:`BankedModes`). Component-major layout
+    (slot ``k*M + j``). With ``per_component`` the arrays already lead with ``(K, M)`` (a
+    :class:`ComponentHead`).
     """
     m = q if isinstance(q, MixtureGaussian) else MixtureGaussian.from_gaussian(q)
-    mm = mode_logq.shape[-1]
+    mm = mode_logq.shape[-1] if log_pairs is None else log_pairs.shape[-1]
     if per_component:
         Hs, cs, Rs = H, c, R_chol  # (K, M, ...)
     else:
@@ -686,7 +752,10 @@ def _predictive_obs_switching(
     HL = Hs @ comps.chol[..., :, None, :, :]  # (..., K, M, d_obs, d)
     R = Rs @ jnp.swapaxes(Rs, -1, -2)
     S = HL @ jnp.swapaxes(HL, -1, -2) + R  # (..., K, M, d_obs, d_obs)
-    log_w = m.log_weights[..., :, None] + mode_logq[..., None, :]  # (..., K, M)
+    if log_pairs is None:
+        log_w = m.log_weights[..., :, None] + mode_logq[..., None, :]  # (..., K, M)
+    else:
+        log_w = jnp.broadcast_to(log_pairs, means.shape[:-1])
     d_obs = means.shape[-1]
     batch = log_w.shape[:-2]
     n = m.num_components * mm
@@ -700,26 +769,26 @@ def _predictive_obs_switching(
 def predictive_obs(
     q: Gaussian | MixtureGaussian,
     model: LinearGaussianObservation,
-    mode_beliefs: tuple[Categorical, ...] = (),
+    mode_beliefs: tuple[Categorical, ...] | BankedModes = (),
 ) -> MixtureGaussian:
     """``q(o)``: the belief pushed forward through a (possibly switching) LG head.
 
     Returns a ``K·M``-component mixture: one component per belief component, times
     one per joint mode configuration (flattened row-major) of ``mode_beliefs``, the
     modality's discrete parent beliefs in declaration order (empty when it does not
-    switch). A :class:`Gaussian` belief is the ``K=1`` case. A :class:`ComponentHead` carries a
+    switch), or a :class:`BankedModes`, whose pair weights the components and configurations
+    take. A :class:`Gaussian` belief is the ``K=1`` case. A :class:`ComponentHead` carries a
     head per component and mode configuration.
     """
+    parents, pairs = _parents_of(mode_beliefs), _pairs_of(mode_beliefs)
     if isinstance(model, ComponentHead):
-        logq = (
-            _joint_mode_log_probs(mode_beliefs) if mode_beliefs else jnp.zeros((1,), model.c.dtype)
-        )
+        logq = _joint_mode_log_probs(parents) if parents else jnp.zeros((1,), model.c.dtype)
         return _predictive_obs_switching(
-            q, model.H, model.c, model.R_chol, logq, per_component=True
+            q, model.H, model.c, model.R_chol, logq, per_component=True, log_pairs=pairs
         )
-    if mode_beliefs:
+    if parents:
         return _predictive_obs_switching(
-            q, model.H, model.c, model.R_chol, _joint_mode_log_probs(mode_beliefs)
+            q, model.H, model.c, model.R_chol, _joint_mode_log_probs(parents), log_pairs=pairs
         )
     return _predictive_obs(q, model.H, model.c, model.R_chol_at(_component_means(q)[0]))
 
@@ -727,20 +796,19 @@ def predictive_obs(
 def predictive_entropy(
     q: Gaussian | MixtureGaussian,
     model: LinearGaussianObservation,
-    mode_beliefs: tuple[Categorical, ...] = (),
+    mode_beliefs: tuple[Categorical, ...] | BankedModes = (),
 ) -> Interval:
     """``H[q(y)]`` of an LG channel's predictive (:func:`predictive_obs`): exact on a Gaussian
     belief through a non-switching channel, whose predictive is the one Gaussian ``N(H μ + c,
     H Σ Hᵀ + R)``, evaluated as ``½ log|2πe (H Σ Hᵀ + R)|`` from a Cholesky factor without
     building the mixture; a Kolchinsky–Tracey pair on the mixture otherwise."""
+    parents = _parents_of(mode_beliefs)
     if isinstance(model, ComponentHead) and model.R_diag is not None:
-        logq = (
-            _joint_mode_log_probs(mode_beliefs) if mode_beliefs else jnp.zeros((1,), model.c.dtype)
-        )
-        return _predictive_lowrank(q, model, logq).entropy()
+        logq = _joint_mode_log_probs(parents) if parents else jnp.zeros((1,), model.c.dtype)
+        return _predictive_lowrank(q, model, logq, _pairs_of(mode_beliefs)).entropy()
     if (
         isinstance(q, Gaussian)
-        and not mode_beliefs
+        and not parents
         and isinstance(model, DiagonalNoiseObservation)
         and model.scale is not None
     ):
@@ -751,7 +819,7 @@ def predictive_entropy(
         )
         half_log_det = jnp.sum(jnp.log(model.scale), -1) + _half_log_det(cap)
         return Interval.exact(0.5 * u.shape[-2] * (1.0 + _LOG_2PI) + half_log_det)
-    if isinstance(q, Gaussian) and not mode_beliefs:
+    if isinstance(q, Gaussian) and not parents:
         HL = model.H @ q.chol
         R_chol = model.R_chol_at(q.loc)
         S = HL @ jnp.swapaxes(HL, -1, -2) + R_chol @ jnp.swapaxes(R_chol, -1, -2)
@@ -769,7 +837,7 @@ def _component_means(q: Gaussian | MixtureGaussian) -> tuple[Array, Array]:
 
 def conditional_obs_entropy(
     model: LinearGaussianObservation,
-    mode_beliefs: tuple[Categorical, ...] = (),
+    mode_beliefs: tuple[Categorical, ...] | BankedModes = (),
     q: Gaussian | MixtureGaussian | None = None,
 ) -> Array:
     """``E_q[H[y | x, mode]]`` for an LG channel: exact, and constant in ``x`` for a point or
@@ -781,26 +849,31 @@ def conditional_obs_entropy(
     :func:`selected_obs_entropy`'s business. A noise map (``model.noise_map``) is read at the
     belief ``q``'s component means and averaged under its weights, the extended filter's
     convention, so ``q`` is required then. For a :class:`ComponentHead` the noise is averaged
-    under the belief's component weights and the mode beliefs, ``q`` required.
+    under the belief's component weights and the mode beliefs, ``q`` required. A
+    :class:`BankedModes` weighs each (component, configuration) pair by its pair weight, so the
+    mode average is under the configurations' marginal of the pairs.
     """
+    parents, pairs = _parents_of(mode_beliefs), _pairs_of(mode_beliefs)
     if isinstance(model, ComponentHead):
         if q is None:
             raise ValueError(
                 "a neural channel's conditional entropy needs the belief it is read at"
             )
-        w = jax.nn.softmax(_component_means(q)[1], axis=-1)
-        qj = (
-            jax.nn.softmax(_joint_mode_log_probs(mode_beliefs), axis=-1)
-            if mode_beliefs
-            else jnp.ones((1,), w.dtype)
-        )
         h = (
             _observation_entropy_diag(model.R_diag)
             if model.R_diag is not None
             else _observation_entropy(model.R_chol)
         )
+        if pairs is not None:
+            return jnp.einsum("...kj,...kj->...", jnp.exp(pairs), h)
+        w = jax.nn.softmax(_component_means(q)[1], axis=-1)
+        qj = (
+            jax.nn.softmax(_joint_mode_log_probs(parents), axis=-1)
+            if parents
+            else jnp.ones((1,), w.dtype)
+        )
         return jnp.einsum("...k,...kj,...j->...", w, h, qj)
-    if not mode_beliefs:
+    if not parents:
         if not model.noise_map:
             return _observation_entropy(model.R_chol)
         if q is None:
@@ -808,9 +881,11 @@ def conditional_obs_entropy(
         means, log_w = _component_means(q)
         h = _observation_entropy(model.R_chol_at(means))
         return jnp.einsum("...i,...i->...", jax.nn.softmax(log_w), h)
-    mode_logq = _joint_mode_log_probs(mode_beliefs)
+    mode_logq = _joint_mode_log_probs(parents)
     mm = mode_logq.shape[-1]
     Rs = _flatten_modes(model.R_chol, mm, 2)
+    if pairs is not None:
+        return jnp.einsum("...ki,...i->...", jnp.exp(pairs), _observation_entropy(Rs))
     return jnp.einsum(
         "...i,...i->...", jax.nn.softmax(mode_logq, axis=-1), _observation_entropy(Rs)
     )
@@ -845,15 +920,28 @@ def _group_probs(beliefs: tuple[Categorical, ...], dtype) -> Array:
     return jax.nn.softmax(_joint_mode_log_probs(beliefs), axis=-1)
 
 
-def _expected_mode_spread(head: Array, q_u: Array, q: MixtureGaussian) -> Array:
+def _expected_mode_spread(
+    head: Array, q_u: Array, q: MixtureGaussian, comp_w: Array | None = None
+) -> Array:
     """``E_q(x)[Cov_{q(u)}(H_u x + c_u)]`` per selected configuration, shape ``(P, d_obs, d_obs)``.
 
     ``head`` is the augmented ``[H_u | c_u]`` split as ``(P, U, d_obs, d+1)``. With ``x̃ = (x, 1)``
     and ``Ḡ = Σ_u q_u G_u`` the spread is ``Σ_u q_u (G_u − Ḡ) E[x̃ x̃ᵀ] (G_u − Ḡ)ᵀ``, and
-    ``E[x̃ x̃ᵀ]`` is the mixture's second moment over the components.
+    ``E[x̃ x̃ᵀ]`` is the mixture's second moment over the components, or, with ``comp_w``
+    ``(P, K)``, each selected configuration's own, its components weighed by ``comp_w``.
     """
-    w = jax.nn.softmax(q.log_weights, axis=-1)
     comps = q.components
+    if comp_w is not None:
+        moment = comps.cov + comps.loc[:, :, None] * comps.loc[:, None, :]
+        mean = jnp.einsum("pk,kd->pd", comp_w, comps.loc)
+        second = jnp.einsum("pk,kij->pij", comp_w, moment)
+        top = jnp.concatenate([second, mean[..., :, None]], axis=-1)
+        bottom = jnp.concatenate([mean, jnp.ones_like(mean[..., :1])], axis=-1)[:, None, :]
+        aug = jnp.concatenate([top, bottom], axis=-2)  # (P, d+1, d+1)
+        dev = head - jnp.einsum("u,puij->pij", q_u, head)[:, None]
+        spread = dev @ aug[:, None] @ jnp.swapaxes(dev, -1, -2)  # (P, U, d_obs, d_obs)
+        return jnp.einsum("u,puij->pij", q_u, spread)
+    w = jax.nn.softmax(q.log_weights, axis=-1)
     mean = jnp.einsum("k,kd->d", w, comps.loc)
     second = jnp.einsum("k,kij->ij", w, comps.cov + comps.loc[:, :, None] * comps.loc[:, None, :])
     d = mean.shape[-1]
@@ -865,7 +953,12 @@ def _expected_mode_spread(head: Array, q_u: Array, q: MixtureGaussian) -> Array:
 
 
 def _noise_mixture_entropy(
-    q: MixtureGaussian, head: Array, R_chol: Array, log_q_u: Array, shared_head: bool
+    q: MixtureGaussian,
+    head: Array,
+    R_chol: Array,
+    log_q_u: Array,
+    shared_head: bool,
+    comp_w: Array | None = None,
 ) -> Interval:
     """``E_q(x) H[Σ_u q_u N(H_u x + c_u, R_u)]`` per selected configuration, an Interval ``(P,)``.
 
@@ -876,13 +969,15 @@ def _noise_mixture_entropy(
     point, so the mixture is the zero-mean noise mixture, constant in ``x``, and its KT pair is
     intersected with the bracket. Otherwise the entropy depends on ``x`` and the bracket itself
     is the interval; a head that differs by any amount, however small, takes the bracket.
+    ``comp_w`` ``(P, K)`` weighs the components per selected configuration in ``E_x``
+    (:func:`_expected_mode_spread`); ``None``: the belief's weights for every configuration.
     """
     q_u = jax.nn.softmax(log_q_u, axis=-1)
     floor = jnp.einsum("...u,...u->...", q_u, _observation_entropy(R_chol))  # H[y | x, mode], (P,)
     noise_cov = R_chol @ jnp.swapaxes(R_chol, -1, -2)
     cov = jnp.einsum("u,puij->pij", q_u, noise_cov)
     if not shared_head:
-        cov = cov + _expected_mode_spread(head, q_u, q)
+        cov = cov + _expected_mode_spread(head, q_u, q, comp_w)
     max_ent = _observation_entropy(jnp.linalg.cholesky(cov))
     ceiling = jnp.minimum(floor - jnp.sum(xlogy(q_u, q_u)), max_ent)
     p, u, d_obs = R_chol.shape[0], R_chol.shape[1], R_chol.shape[-1]
@@ -899,10 +994,20 @@ def _noise_mixture_entropy(
     return Interval(lower=jnp.where(equal, lower, floor), upper=jnp.where(equal, upper, ceiling))
 
 
+def _dependent_noise_bracket(R_chol: Array, log_q_u: Array) -> Interval:
+    """``E H[y | x, s]`` per selected configuration ``s`` when the unselected modes ``u`` depend
+    on ``x`` given ``s``, an Interval ``(P,)``: the guaranteed bracket ``[Σ_u q(u | s) H[y | x,
+    s, u], that + H(q(u | s))]``, ``log_q_u`` ``(P, U)`` the log of ``q(u | s)`` and
+    ``R_chol`` split ``(P, U, ...)``."""
+    q_u = jnp.exp(log_q_u)
+    floor = jnp.einsum("pu,pu->p", q_u, _observation_entropy(R_chol))
+    return Interval(lower=floor, upper=floor - jnp.sum(xlogy(q_u, q_u), axis=-1))
+
+
 def selected_obs_entropy(
     q: Gaussian | MixtureGaussian,
     model: LinearGaussianObservation,
-    mode_beliefs: tuple[Categorical, ...] = (),
+    mode_beliefs: tuple[Categorical, ...] | BankedModes = (),
     selected: tuple[bool, ...] | None = None,
 ) -> Interval:
     """``E_q[H[y | S]]`` for an LG channel, ``S`` the selected members of its dependency set.
@@ -920,6 +1025,12 @@ def selected_obs_entropy(
     - factor unselected: ``Σ_s q(s) H[q(y | s)]`` over the selected mode configurations, each
       conditional predictive a mixture over the factor's components and the unselected modes.
 
+    A :class:`BankedModes` weighs the (component, configuration) pairs by its pair weights: ``q(s)``
+    is their marginal, and given ``s`` the components and the unselected modes take their
+    conditional. Where an unselected mode is among the factor's own mode parents it depends on
+    ``x`` given ``s``, and with the factor selected the leaf is the guaranteed bracket
+    ``[E H[y | x, mode], that + H(q(u | s))]``.
+
     Design: docs/design/per-variable-infogain.md V9
     """
     if _full(selected):
@@ -929,20 +1040,41 @@ def selected_obs_entropy(
             "a partial parent selection on a neural channel over a mixture-carried factor is "
             "not built; select the whole channel (design: recognition-beside-analytic.md L4)"
         )
-    _check_mask(selected, len(mode_beliefs) + 1)
+    parents, pairs = _parents_of(mode_beliefs), _pairs_of(mode_beliefs)
+    _check_mask(selected, len(parents) + 1)
     m = q if isinstance(q, MixtureGaussian) else MixtureGaussian.from_gaussian(q)
-    sizes = tuple(b.probs.shape[-1] for b in mode_beliefs)
+    sizes = tuple(b.probs.shape[-1] for b in parents)
     keep = tuple(selected[1:])
     q_p = _group_probs(
-        tuple(b for b, k in zip(mode_beliefs, keep, strict=True) if k), m.log_weights.dtype
+        tuple(b for b, k in zip(parents, keep, strict=True) if k), m.log_weights.dtype
     )
-    unsel = tuple(b for b, k in zip(mode_beliefs, keep, strict=True) if not k)
+    unsel = tuple(b for b, k in zip(parents, keep, strict=True) if not k)
     log_q_u = _joint_mode_log_probs(unsel) if unsel else jnp.zeros((1,), m.log_weights.dtype)
     model = lg_point(model)
     head = _split_modes(model.head, sizes, keep, 2)
     R_chol = _split_modes(model.R_chol, sizes, keep, 2)
-    if selected[0]:
-        h = _noise_mixture_entropy(m, head, R_chol, log_q_u, shared_head=model.head.ndim == 2)
+    shared_head = model.head.ndim == 2
+    if pairs is not None:
+        # the pairs' joint over (s, u, k), its marginal over s, and the conditional given s
+        log_suk = _split_modes(jnp.swapaxes(pairs, -1, -2), sizes, keep, 1)  # (P, U, K)
+        log_s = _logsumexp(log_suk, axis=(1, 2))
+        empty = jnp.isneginf(log_s)
+        cond = jnp.where(
+            empty[:, None, None], 0.0, log_suk - jnp.where(empty, 0.0, log_s)[:, None, None]
+        )
+        q_p = jnp.exp(log_s)
+        dependent = any(o for o, k in zip(mode_beliefs.own, keep, strict=True) if not k)
+        if selected[0] and dependent:
+            h = _dependent_noise_bracket(R_chol, _logsumexp(cond, axis=2))
+        elif selected[0]:
+            comp_w = jnp.exp(_logsumexp(cond, axis=1))  # (P, K): the components given s
+            h = _noise_mixture_entropy(m, head, R_chol, log_q_u, shared_head, comp_w)
+        else:
+            h = _conditional_predictive_entropy(
+                m, head, R_chol, log_q_u, log_w=jnp.swapaxes(cond, 1, 2)
+            )
+    elif selected[0]:
+        h = _noise_mixture_entropy(m, head, R_chol, log_q_u, shared_head=shared_head)
     else:
         h = _conditional_predictive_entropy(m, head, R_chol, log_q_u)
     return Interval(
@@ -951,10 +1083,12 @@ def selected_obs_entropy(
 
 
 def _conditional_predictive_entropy(
-    q: MixtureGaussian, head: Array, R_chol: Array, log_q_u: Array
+    q: MixtureGaussian, head: Array, R_chol: Array, log_q_u: Array, log_w: Array | None = None
 ) -> Interval:
     """``H[q(y | s)]`` per selected mode configuration ``s``: a KT pair over the ``K·U`` mixture
-    of the factor's components and the unselected modes, shape ``(P,)``."""
+    of the factor's components and the unselected modes, shape ``(P,)``; ``log_w`` ``(P, K, U)``,
+    when given, weighs the pairs per configuration in place of the components' weights times
+    ``log_q_u``."""
     p, u = R_chol.shape[0], R_chol.shape[1]
     H, c = head[..., :-1], head[..., -1]  # (P, U, d_obs, d), (P, U, d_obs)
     comps = q.components
@@ -963,10 +1097,11 @@ def _conditional_predictive_entropy(
     R = R_chol @ jnp.swapaxes(R_chol, -1, -2)
     S = HL @ jnp.swapaxes(HL, -1, -2) + R[:, None]
     k = q.num_components
-    log_w = q.log_weights[:, None] + log_q_u[None, :]  # (K, U)
+    if log_w is None:
+        log_w = q.log_weights[:, None] + log_q_u[None, :]  # (K, U)
     d_obs = means.shape[-1]
     return MixtureGaussian(
-        log_weights=jnp.broadcast_to(log_w.reshape(-1), (p, k * u)),
+        log_weights=jnp.broadcast_to(log_w.reshape(log_w.shape[:-2] + (-1,)), (p, k * u)),
         means=means.reshape(p, k * u, d_obs),
         chols=jnp.linalg.cholesky(S).reshape(p, k * u, d_obs, d_obs),
     ).entropy()
@@ -999,14 +1134,16 @@ def lowrank_capable(model: object, mode_beliefs: tuple) -> bool:
     if isinstance(model, ComponentHead):
         return model.R_diag is not None
     return (
-        isinstance(model, DiagonalNoiseObservation) and model.scale is not None and not mode_beliefs
+        isinstance(model, DiagonalNoiseObservation)
+        and model.scale is not None
+        and not _parents_of(mode_beliefs)
     )
 
 
 def lowrank_utility(
     q: Gaussian | MixtureGaussian,
     model: ComponentHead | DiagonalNoiseObservation,
-    mode_beliefs: tuple[Categorical, ...],
+    mode_beliefs: tuple[Categorical, ...] | BankedModes,
     target: Distribution,
 ) -> Interval:
     """``E_q(o)[log C(o)]`` of a diagonal Gaussian preference (or a diagonal level-weighted one)
@@ -1024,14 +1161,11 @@ def lowrank_utility(
     if parts is None:
         raise ValueError("lowrank_utility needs a diagonal Gaussian or level-weighted target")
     loc, scale, weights = parts
+    parents = _parents_of(mode_beliefs)
     if isinstance(model, ComponentHead):
         head, logq = (
             model,
-            (
-                _joint_mode_log_probs(mode_beliefs)
-                if mode_beliefs
-                else jnp.zeros((1,), model.c.dtype)
-            ),
+            (_joint_mode_log_probs(parents) if parents else jnp.zeros((1,), model.c.dtype)),
         )
     else:
         head = ComponentHead(
@@ -1041,7 +1175,7 @@ def lowrank_utility(
             R_diag=model.scale[None, None],
         )
         logq = jnp.zeros((1,), model.c.dtype)
-    low = _predictive_lowrank(q, head, logq)
+    low = _predictive_lowrank(q, head, logq, _pairs_of(mode_beliefs))
     inv = 1.0 / scale**2  # (L, p)
     dev = low.means[..., :, None, :] - loc  # (..., n, L, p)
     maha = jnp.einsum("...nlp,lp->...nl", dev**2, inv)
@@ -1091,7 +1225,7 @@ def lg_utility(
 
 def lg_ambiguity(
     models: tuple[LinearGaussianObservation, ...],
-    mode_beliefs: tuple[tuple[Categorical, ...], ...],
+    mode_beliefs: tuple[tuple[Categorical, ...] | BankedModes, ...],
     block_names: tuple[str, ...] | None = None,
     q_blocks: tuple[Gaussian | MixtureGaussian, ...] | None = None,
     selected: tuple[tuple[bool, ...] | None, ...] | None = None,
@@ -1123,7 +1257,7 @@ def lg_ambiguity(
                 "(one belief per modality)"
             )
         else:
-            leaves[name] = selected_obs_entropy(q_blocks[i], model, tuple(parents), masks[i])
+            leaves[name] = selected_obs_entropy(q_blocks[i], model, parents, masks[i])
     return {"ambiguity": leaves}
 
 
@@ -1131,7 +1265,7 @@ def state_info_gain(
     q_blocks: tuple[Gaussian | MixtureGaussian, ...],
     models: tuple[LinearGaussianObservation, ...],
     block_names: tuple[str, ...] | None = None,
-    mode_beliefs: tuple[tuple[Categorical, ...], ...] | None = None,
+    mode_beliefs: tuple[tuple[Categorical, ...] | BankedModes, ...] | None = None,
     selected: tuple[tuple[bool, ...] | None, ...] | None = None,
     dims: tuple[tuple[int, ...] | None, ...] | None = None,
 ) -> TermTree:
@@ -1151,7 +1285,7 @@ def state_info_gain(
     masks = selected if selected is not None else (None,) * len(q_blocks)
     leaves = {}
     for i, (name, q, model) in enumerate(zip(names, q_blocks, models, strict=True)):
-        parents = () if mode_beliefs is None else tuple(mode_beliefs[i])
+        parents = () if mode_beliefs is None else mode_beliefs[i]
         if not isinstance(model, ComponentHead):
             model = lg_point(model)  # one noise lowering shared by both terms
         if dims is not None and dims[i] is not None:

@@ -197,7 +197,10 @@ What the library can do, shipped only. Details: `project-brief.md` (architecture
   parent outside the factor's own (it takes only the message of the switching modality that
   reads it), and an own parent shared with another factor (its message reaches this factor's
   banks at this factor's next update) (`design/mixture-filtering.md` D3 and the note on a
-  switching modality on a mode-aligned mixture).
+  switching modality on a mode-aligned mixture). Prediction keeps the same joint: a component
+  grows into each new mode at the mode transition read from its own bank, and the planner's
+  predictive of a switching modality weighs only the (component, mode) pairs that agree with
+  the banks (the note on prediction in the same record).
 - Filtering under external control: `infer_states` runs every tick
   whether or not the agent acts (operator-coexistence pattern,
   fielded).

@@ -238,7 +238,9 @@ def test_after_an_imagined_terrain_the_component_conditioned_on_it_predicts_it_b
 
 def _frozen_step(mixture, grid=GRID, schedule="mode_aligned"):
     system, params = _rover(_field(), grid, schedule=schedule)
-    beliefs = {"terrain": Categorical(logits=jnp.zeros(3)), "x": mixture}
+    #  under "mode_aligned" a component's slot is its terrain level, so the terrain belief is
+    #  the mixture's weights
+    beliefs = {"terrain": Categorical(logits=mixture.log_weights), "x": mixture}
     ctx = system.planner_context(params, beliefs)
     return ctx.transition_fn(ctx.init_beliefs, STAY), params
 
