@@ -353,7 +353,7 @@ def _merge_ratio(lw_i: Array, lw_j: Array) -> Array:
 
 #: bytes of merged pair covariances computed at once while building a mixture's initial pair-cost
 #: matrix (summed over the merges that run side by side within that mixture)
-_PAIR_COST_BUDGET = 64 * 2**20
+_PAIR_COST_BUDGET = 8 * 2**20
 
 
 def _initial_pair_costs(log_w: Array, means: Array, covs: Array, ld: Array, parallel: int) -> Array:
