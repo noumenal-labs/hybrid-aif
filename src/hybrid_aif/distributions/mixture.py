@@ -356,19 +356,33 @@ def _merge_ratio(lw_i: Array, lw_j: Array) -> Array:
 _PAIR_COST_BUDGET = 8 * 2**20
 
 
-def _initial_pair_costs(log_w: Array, means: Array, covs: Array, ld: Array, parallel: int) -> Array:
+def _initial_pair_costs(
+    log_w: Array,
+    means: Array,
+    covs: Array,
+    ld: Array,
+    parallel: int,
+    aux=None,
+    extra_cost=None,
+    extra_width: int = 0,
+) -> Array:
     """Runnalls' merge cost of every pair of the n components, shape ``(n, n)``.
 
     Each source component's costs against all n components form an ``(n, d, d)`` temporary of
     merged covariances. Source components are taken a block at a time (``lax.map``), the block
     size chosen statically from n, d and the dtype so that ``parallel`` merges side by side hold
     at most ``_PAIR_COST_BUDGET`` bytes of them; when the whole matrix fits, it is one block.
+
+    ``extra_cost`` (or ``None``) is an additional pair cost added to Runnalls',
+    ``extra_cost(lw_i, lw_j, aux_i, aux_j)``, broadcasting like :func:`_pair_cost` over a source
+    and all components; ``extra_width`` is how many floats per pair it holds at once, counted in
+    the block size beside the ``d * d`` of the merged covariance.
     """
     n, d = means.shape
-    per_source = parallel * n * d * d * covs.dtype.itemsize
+    per_source = parallel * n * (d * d + extra_width) * covs.dtype.itemsize
     batch = max(1, _PAIR_COST_BUDGET // per_source)
     if batch >= n:
-        return _pair_cost(
+        cost = _pair_cost(
             log_w[:, None],
             log_w[None, :],
             means[:, None, :],
@@ -378,14 +392,34 @@ def _initial_pair_costs(log_w: Array, means: Array, covs: Array, ld: Array, para
             ld[:, None],
             ld[None, :],
         )
-    return lax.map(
-        lambda i: _pair_cost(log_w[i], log_w, means[i], means, covs[i], covs, ld[i], ld),
-        jnp.arange(n),
-        batch_size=batch,
-    )
+        if extra_cost is not None:
+            cost = cost + extra_cost(
+                log_w[:, None],
+                log_w[None, :],
+                jax.tree.map(lambda a: a[:, None], aux),
+                jax.tree.map(lambda a: a[None, :], aux),
+            )
+        return cost
+
+    def source(i):
+        cost = _pair_cost(log_w[i], log_w, means[i], means, covs[i], covs, ld[i], ld)
+        if extra_cost is not None:
+            cost = cost + extra_cost(log_w[i], log_w, jax.tree.map(lambda a: a[i], aux), aux)
+        return cost
+
+    return lax.map(source, jnp.arange(n), batch_size=batch)
 
 
-def _runnalls_merge(log_w: Array, means: Array, chols: Array, k: int, aux=None, parallel: int = 1):
+def _runnalls_merge(
+    log_w: Array,
+    means: Array,
+    chols: Array,
+    k: int,
+    aux=None,
+    parallel: int = 1,
+    extra_cost=None,
+    extra_width: int = 0,
+):
     """Runnalls merge core: n components -> the k live slots, dead slots dropped.
 
     Returns the k live slots' log-weights in the input gauge (unnormalized) and their covariances
@@ -395,9 +429,18 @@ def _runnalls_merge(log_w: Array, means: Array, chols: Array, k: int, aux=None, 
 
     ``aux`` (a pytree of ``(n, ...)`` arrays, or ``None``) is a per-component side statistic
     merged by the same assignment, a merged slot holding its members' weight-average; it is
-    returned as a fourth value, the k slots' entries, and never steers a merge. ``parallel`` is
-    how many merges of this shape run side by side within one mixture, which bounds the initial
-    cost matrix's temporaries (:func:`_initial_pair_costs`).
+    returned as a fourth value, the k slots' entries. ``parallel`` is how many merges of this
+    shape run side by side within one mixture, which bounds the initial cost matrix's temporaries
+    (:func:`_initial_pair_costs`).
+
+    ``extra_cost`` (or ``None``) is a pair cost added to Runnalls' own,
+    ``extra_cost(lw_i, lw_j, aux_i, aux_j)`` of the two log-weights (in the shifted gauge this
+    function works in, the heaviest slot at zero) and the two ``aux`` entries, broadcasting over
+    a source and all components; it must be homogeneous of degree one in the weights, as
+    Runnalls' cost is, so that decisions stay gauge-invariant. Through it ``aux`` steers the
+    merges; without it ``aux`` never does, and the call is the one without ``aux``.
+    ``extra_width`` is how many floats per pair the term holds at once
+    (:func:`_initial_pair_costs`).
     """
     n = log_w.shape[0]
     covs = chols @ jnp.swapaxes(chols, -1, -2)
@@ -406,7 +449,10 @@ def _runnalls_merge(log_w: Array, means: Array, chols: Array, k: int, aux=None, 
     offset = jnp.where(jnp.isfinite(peak), peak, 0.0)
     log_w = log_w - offset  # bound exp() without changing merge decisions or gauge
     ld = _log_det(covs)
-    cost = _initial_pair_costs(log_w, means, covs, ld, parallel)
+    if extra_cost is None:
+        cost = _initial_pair_costs(log_w, means, covs, ld, parallel)
+    else:
+        cost = _initial_pair_costs(log_w, means, covs, ld, parallel, aux, extra_cost, extra_width)
 
     def body(_, state):
         log_w, means, covs, ld, alive, cost, aux = state
@@ -429,6 +475,8 @@ def _runnalls_merge(log_w: Array, means: Array, chols: Array, k: int, aux=None, 
         alive = alive.at[j].set(False)
         # only pairs involving the merged slot changed: recompute its row and column
         row = _pair_cost(log_w[i], log_w, means[i], means, covs[i], covs, ld[i], ld)
+        if extra_cost is not None:
+            row = row + extra_cost(log_w[i], log_w, jax.tree.map(lambda a: a[i], aux), aux)
         cost = cost.at[i, :].set(row).at[:, i].set(row)
         return log_w, means, covs, ld, alive, cost, aux
 
