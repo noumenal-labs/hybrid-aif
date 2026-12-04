@@ -807,8 +807,7 @@ def mode_cluster_parents(
     is a :class:`~hybrid_aif.distributions.ModeMixtureGaussian` over its state and their joint
     configuration, each own parent keeping a categorical belief of its own that agrees with the
     cluster's marginal once the messages between them are delivered. Every other factor holds no
-    parent jointly (design: mixture-filtering.md D2, D3 and its notes of 2026-11-28 and
-    2026-12-02)."""
+    parent jointly (design: mixture-filtering.md D2, D3 and its note of 2026-12-03)."""
     return tuple(
         tuple(B_deps[f])
         if mixture_schedule == "mode_aligned"

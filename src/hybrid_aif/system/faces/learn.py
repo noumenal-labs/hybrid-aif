@@ -2,6 +2,7 @@
 ``grow`` and ``init_learn_state``."""
 
 import dataclasses
+import string
 from collections.abc import Iterable, Mapping
 
 import equinox as eqx
@@ -12,7 +13,12 @@ from jax import Array
 
 from hybrid_aif.cells import cell_mass
 from hybrid_aif.controls import ControlSpace
-from hybrid_aif.distributions import ConditionalDirichlet, Learnable, MLPConditional
+from hybrid_aif.distributions import (
+    ConditionalDirichlet,
+    Learnable,
+    MLPConditional,
+    ModeMixtureGaussian,
+)
 from hybrid_aif.dtypes import as_floats
 from hybrid_aif.factors import (
     GaussianTransition,
@@ -20,6 +26,7 @@ from hybrid_aif.factors import (
     LinearGaussianObservationMNIW,
 )
 from hybrid_aif.inference.detail import InferenceDetail
+from hybrid_aif.inference.mode_mixture import mode_joint_log_probs
 from hybrid_aif.learning import carry as _carry
 from hybrid_aif.learning import conjugate_stats
 from hybrid_aif.learning import structure as _structure
@@ -268,7 +275,10 @@ def _learn(
         r = rate(key, lr, lr_rates) if home is None else home_rate_of(home)
         if skipped(r) or (home is not None and excluded("likelihood", mods[m])):
             continue
-        parents = tuple(beliefs[f] for f in system.A_deps[m])
+        deps = system.A_deps[m]
+        parents = tuple(beliefs[f] for f in deps)
+        if isinstance(a, ConditionalDirichlet):
+            parents = _parent_beliefs(system, deps, beliefs)
         stats = a.stats(observations[m], parents)
         if home is not None:
             flag = True if present is None else present[m]
@@ -755,6 +765,41 @@ def _mlp_evidence(
     return conjugate_stats._mlp_evidence(
         system, slot, i, decl, observations, beliefs, prev_beliefs, action, space
     )
+
+
+def _axis_letter(deps: tuple[int, ...], g: int) -> str:
+    """The einsum letter of factor ``g`` among ``deps``."""
+    return string.ascii_lowercase[deps.index(g)]
+
+
+def _parent_beliefs(system, deps: tuple[int, ...], beliefs):
+    """The beliefs of the factors ``deps`` for a count statistic: one per factor, or, where two
+    or more of them are mode parents of one factor whose belief holds their joint (a
+    :class:`~hybrid_aif.distributions.ModeMixtureGaussian`), one array over ``deps`` with that
+    joint in place of the product of their marginals. A factor held by several such beliefs
+    enters with the first, in factor order; the others enter by their marginals."""
+    groups, claimed = [], set()
+    for f, q in enumerate(beliefs):
+        if not isinstance(q, ModeMixtureGaussian):
+            continue
+        own = system._B[f]
+        held = tuple(g for g in own if g in deps and g not in claimed)
+        if len(held) < 2:
+            continue
+        claimed.update(held)
+        joint = jnp.exp(mode_joint_log_probs(q))
+        groups.append((joint.reshape(joint.shape[:-1] + tuple(q.parent_sizes)), own, held))
+    if not groups:
+        return tuple(beliefs[g] for g in deps)
+    groups += [(beliefs[g].probs, (g,), (g,)) for g in deps if g not in claimed]
+    # one contraction: an axis of a joint that the statistic does not read is summed in it
+    spare = iter(string.ascii_lowercase[len(deps) :])
+    spec = ",".join(
+        "..." + "".join(_axis_letter(deps, g) if g in held else next(spare) for g in axes)
+        for _, axes, held in groups
+    )
+    out = "".join(_axis_letter(deps, g) for g in deps)
+    return jnp.einsum(f"{spec}->...{out}", *(table for table, _, _ in groups))
 
 
 def _lg_noise_stats(

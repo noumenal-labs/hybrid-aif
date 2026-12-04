@@ -288,8 +288,11 @@ factor with no mode parents of its own, nothing changes.
 
 *Not carried yet.* The description format holds neither `mixture_surplus` nor a prior in
 banks, and a composite system takes a surplus of zero; `mixture_k` must still be a multiple of
-the configuration count; a tabular modality's learned counts read the product of its parents'
-marginals.
+the configuration count. A tabular modality's learned counts read the joint the factor holds
+of those of its parents that are the factor's own mode parents (`learn`, from the tick's
+posterior), times the beliefs of its other parents; a parent that is an own parent of two
+factors enters with the first, and a transition table's counts still pair the previous tick's
+marginals with this tick's.
 
 ## Out of scope (phase 2+)
 

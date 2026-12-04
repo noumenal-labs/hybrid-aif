@@ -27,6 +27,7 @@ from scipy import stats
 from hybrid_aif.distributions import (
     Categorical,
     ConditionalCategorical,
+    ConditionalDirichlet,
     ConditionalGaussian,
     Gaussian,
     MixtureGaussian,
@@ -521,6 +522,52 @@ def test_tabular_evidence_tying_two_own_parents_is_written_into_the_cluster(
         model.modalities += [_lg((0,), model.sizes, 1, rng), _lg((), model.sizes, 1, rng)]
     # soft tables put every component in every configuration: a slot for each
     _check(model, mixture_k=len(model.w) * (2 if correlated else 6))
+
+
+@pytest.mark.parametrize("outside", [False, True], ids=["own parents", "and an outside parent"])
+def test_a_tabular_modality_learns_from_the_joint_of_its_own_parents(outside):
+    """A learnable tabular modality reading both own parents ``a`` and ``b``: its count statistic
+    is the observed level's slice at the joint posterior of ``(a, b)`` the factor holds, which
+    with ``a`` and ``b`` alone is the exact joint's by enumeration (at the table's expected log,
+    which inference scores) and is not the product of their marginals. An outside parent ``c``
+    enters by its own belief."""
+    rng = np.random.default_rng(17)
+    sizes = (2, 3, 2) if outside else (2, 3)
+    deps = (1, 2, 0) if outside else (1, 0)
+    model = _model(sizes, (0, 1), 2, rng=rng)
+    model.modalities = [
+        _tab(deps, sizes, 2.0, rng),
+        _lg((0,), sizes, 1, rng),
+        _lg((), sizes, 1, rng),
+    ]
+    system, params, priors = _system(model, mixture_k=len(model.w) * 2)
+    before = ConditionalDirichlet.from_table(
+        jnp.asarray(model.modalities[0]["table"]), parent_ndims=len(deps), strength=40.0
+    )
+    params = dataclasses.replace(params, likelihood={**params.likelihood, "m0": before})
+    obs = _observations(model)
+    post, detail = system.infer_states(params, obs, priors=priors, detail=True)
+    learned = system.learn(params, obs, post, detail=detail, priors=priors)
+    learned = learned[0] if isinstance(learned, tuple) else learned
+    counts = np.asarray(learned.likelihood["m0"].concentration - before.concentration)
+
+    joint = np.exp(np.asarray(mode_joint_log_probs(post["x"]))).reshape(2, 3)
+    if outside:
+        parents = np.einsum("ab,c->bca", joint, np.asarray(post["c"].probs))
+    else:
+        # inference scores a Dirichlet table by its expected log, so the enumeration does
+        model.modalities[0]["table"] = np.exp(np.asarray(before.expected_log_params()))
+        exact = _exact(model)
+        want = np.zeros(6)
+        for o, (mass, _, _) in exact["by_conf"].items():
+            want[o] = mass
+        np.testing.assert_allclose(joint, want.reshape(2, 3), rtol=0, atol=TOL)
+        parents = joint.T
+    want_counts = np.zeros_like(counts)
+    want_counts[model.modalities[0]["o"]] = parents
+    np.testing.assert_allclose(counts, want_counts, rtol=0, atol=TOL)
+    product = np.outer(np.asarray(post["a"].probs), np.asarray(post["b"].probs))
+    assert np.abs(joint - product).max() > 1e-2
 
 
 @pytest.mark.parametrize("learned", [False, True], ids=["point noise", "learned noise"])

@@ -345,12 +345,28 @@ class ConditionalDirichlet(_TabularConditional):
             (a / a0) * digamma(a + 1.0), axis=self._child_axis
         )
 
-    def stats(self, child_obs: Array, parent_beliefs: tuple[Categorical | Array, ...]) -> Array:
-        """One tick's count statistic ``onehot(child_obs) ⊗ q(parent_1) ⊗ ...``.
+    def stats(
+        self, child_obs: Array, parent_beliefs: tuple[Categorical | Array, ...] | Array
+    ) -> Array:
+        """One tick's count statistic ``onehot(child_obs) ⊗ q(parents)``.
 
-        ``child_obs`` is an integer index or a one-hot/probability vector over child levels; each
-        parent belief is a :class:`Categorical` or a raw probability vector.
+        ``child_obs`` is an integer index or a one-hot/probability vector over child levels.
+        ``parent_beliefs`` is one belief per parent (a :class:`Categorical` or a raw probability
+        vector), the parents then independent, ``q(parent_1) ⊗ ...``; or one array of
+        probabilities over the parent axes, their joint belief.
         """
+        if not isinstance(parent_beliefs, tuple | list):
+            joint = jnp.asarray(parent_beliefs)
+            if joint.shape[joint.ndim - self.parent_ndims :] != self.parent_shape:
+                raise ValueError(
+                    f"a joint parent belief ends in the parent shape {self.parent_shape}, "
+                    f"got shape {joint.shape}"
+                )
+            obs = jnp.asarray(child_obs)
+            if jnp.issubdtype(obs.dtype, jnp.integer):
+                obs = jax.nn.one_hot(obs, self.num_levels, dtype=self.concentration.dtype)
+            n = self.parent_ndims
+            return obs[(..., *(None,) * n)] * jnp.expand_dims(joint, axis=-(n + 1))
         probs = tuple(
             b.probs if isinstance(b, Categorical) else jnp.asarray(b) for b in parent_beliefs
         )
