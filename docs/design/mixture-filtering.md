@@ -93,8 +93,10 @@ For an LG modality observing a mixture-carried factor:
   once the rounds have converged, which two to four rounds do on the loops tested and which
   near-deterministic tables that contradict each other around the loop do not within the
   count (the result then depends on the count and the order). The reported evidence on a loop
-  is that of the tick's updates in order with the correlation corrections of the closing
-  passes before those rounds; the rounds do not enter it; a discrete modality
+  is that of the tick's updates in order with the normalisers of every message of the closing
+  exchange, the rounds' included: the exchange is sum-product, so once it has converged the
+  total is the Bethe approximation's value (docs/design/message-passing.md, M2), and before
+  that it depends on the count; a discrete modality
   between two factors neither of which a cluster owns, which is the mean-field sweep's; a
   mixture factor with no mode parents of its own read by a modality that switches on a
   cluster's parents, whose own moments do not take later evidence on those parents; and any

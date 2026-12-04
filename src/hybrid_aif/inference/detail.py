@@ -60,10 +60,17 @@ class InferenceDetail(eqx.Module):
     #: state factor holds when the modality is reached, so the bound is on the linearised model:
     #: the ``approximate`` status of the planner's intervals), plus ``- log Z + E_q[log m]`` for
     #: each recognition message ``m`` and ``- E_q[log p(o | s)]`` under the final belief for each
-    #: modality a recognition entry covers. ``-free_energy`` bounds the tick's log evidence from
-    #: below and equals it where every modality is linear-Gaussian or one categorical state
-    #: factor carries every tabular one (``inference.discrete.mean_field_free_energy``). ``None``
-    #: on the amortized path.
+    #: modality a recognition entry covers, less the log normalisers of the messages mixture
+    #: factors and their mode parents exchange at the end of the tick. ``-free_energy`` equals
+    #: the tick's log evidence where every update is exact: every modality linear-Gaussian or
+    #: one categorical state factor carrying every tabular one
+    #: (``inference.discrete.mean_field_free_energy``), and no loop among mixture factors
+    #: sharing mode parents. It bounds the log evidence from below where only the mean-field
+    #: sweep is approximate and no linear-Gaussian or neural modality follows it. Elsewhere it
+    #: is an estimate that may lie on either side: a modality conditioned after an approximate
+    #: sweep adds its evidence under that sweep's beliefs, and on a loop of mixture factors the
+    #: total is the Bethe approximation's once the exchange has converged. ``None`` on the
+    #: amortized path.
     free_energy: Array | None = None
     #: Analytic path with recognition entries: per entry, keyed ``"recognition:<variable>"``, the
     #: log normaliser ``log Z`` of its message applied to the belief the tick holds before it

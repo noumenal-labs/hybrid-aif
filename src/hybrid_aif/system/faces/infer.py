@@ -484,10 +484,11 @@ class _Clusters:
         marginal and is not marked as moved again; the others are, so the clusters that hold them
         absorb in turn. On a tree of clusters this settles within one pass per cluster. Where it
         has not (clusters joined in a loop), the clusters absorb and publish all their parents
-        for a fixed number of rounds (:meth:`_settle`); the posterior is then an approximation,
-        and the beliefs agree with the clusters holding them once the rounds have converged. The
-        normalisers returned are those of the passes before the rounds: the rounds' own are not
-        part of the evidence, which therefore does not depend on their count."""
+        for a fixed number of rounds (:meth:`_settle`), whose normalisers are returned with the
+        others; the posterior is then an approximation, and the beliefs agree with the clusters
+        holding them once the rounds have converged. The exchange is sum-product on the graph of
+        clusters and parents, so the total of the normalisers is, once converged, the Bethe
+        approximation's share of the evidence; before that it depends on the count of rounds."""
         normalisers = []
         for _ in range(len(self.own) + 1):
             settled = True
@@ -511,35 +512,40 @@ class _Clusters:
             if settled:
                 break
         if any(self._stale(f) for f in self.own):
-            self._settle(out, list(self.own))
+            normalisers.append(self._settle(out, list(self.own)))
         for f, own in self.own.items():
             for p in range(len(self.parents[f]) - 1, len(own) - 1, -1):
                 out[f] = sum_out_parent(out[f], p)
             self.parents[f] = list(own)
         return normalisers
 
-    def _settle(self, out: list, clusters: list[int]) -> None:
+    def _settle(self, out: list, clusters: list[int]) -> Array:
         """Absorb and publish every parent of ``clusters`` in turn, ``rounds`` times (the
         system's ``num_iters``, the count the mean-field sweep runs for, and at least once): a
         fixed count, so the tick stays differentiable. The rounds are undamped and nothing
-        checks that they converged."""
+        checks that they converged. Returns the sum of the absorbed messages' log normalisers,
+        which goes to zero as the rounds converge."""
         parents = sorted({g for f in clusters for g in self.parents[f]})
 
         def one_round(state, _):
-            cl, beliefs = state
+            cl, beliefs, total = state
             cl, beliefs = list(cl), dict(beliefs)
             for i, f in enumerate(clusters):
                 table = self.parents[f]
-                cl[i], _ = absorb_parent_beliefs(
+                cl[i], log_norm = absorb_parent_beliefs(
                     cl[i], tuple(range(len(table))), tuple(beliefs[g].log_probs for g in table)
                 )
+                total = total + log_norm
                 for g, belief in zip(table, mode_marginals(cl[i]), strict=True):
                     beliefs[g] = belief
-            return (tuple(cl), beliefs), None
+            return (tuple(cl), beliefs, total), None
 
-        start = (tuple(out[f] for f in clusters), {g: out[g] for g in parents})
+        zero = jnp.zeros((), out[clusters[0]].mode_log_probs.dtype)
+        start = (tuple(out[f] for f in clusters), {g: out[g] for g in parents}, zero)
         first, _ = one_round(start, None)  # the carry's structure, whatever the beliefs came as
-        (cl, beliefs), _ = jax.lax.scan(one_round, first, None, length=max(self.rounds - 1, 0))
+        (cl, beliefs, total), _ = jax.lax.scan(
+            one_round, first, None, length=max(self.rounds - 1, 0)
+        )
         for f, q in zip(clusters, cl, strict=True):
             out[f] = q
         for g in parents:
@@ -547,6 +553,7 @@ class _Clusters:
             self.moved(g)
         for f in clusters:
             self.synced[f] = {g: self.version.get(g, 0) for g in self.parents[f]}
+        return total
 
 
 def _to_table(log_lik: Array, deps: tuple[int, ...], parents: list[int], sizes) -> Array:

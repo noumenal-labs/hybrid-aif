@@ -468,7 +468,9 @@ What the library can do, shipped only. Details: `project-brief.md` (architecture
 - The data link along a replay: `Replay.free_energy` is each tick's variational free
   energy (`InferenceDetail.free_energy`, mean-field KL less expected log-likelihoods, less the
   LG evidence) and `Replay.log_evidence` its negation, exact on one categorical factor or
-  an all-LG model and a lower bound otherwise; summed over a trace it is the prequential
+  an all-LG model, a lower bound where only the mean-field sweep is approximate and nothing
+  is conditioned after it, and otherwise an estimate that may lie on either side
+  (`InferenceDetail.free_energy`); summed over a trace it is the prequential
   description length under the model as it stood at each tick, learning off or on.
   `description_length.resolution_from_evidence` turns `System.log_evidence`'s absorbed
   counts into the per-address resolution the measure takes; `describe_parameters(document)`

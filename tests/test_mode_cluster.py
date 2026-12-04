@@ -1431,10 +1431,89 @@ def test_clusters_joined_in_a_loop_still_agree(traced):
     assert _agreement(system, post) < 1e-12
 
 
+def _frustrated_ring(num_iters):
+    """Three clusters in a ring over three binary parents, each holding two of them: two prior
+    joints put nearly all their mass on equal levels, the third on unequal ones, so no
+    assignment satisfies all three; one linear-Gaussian modality per cluster reads one parent."""
+    rng = np.random.default_rng(3)
+    cats, own = "gab", ((0, 1), (1, 2), (2, 0))
+    names = ("x", "w", "v")
+    d, o = (1 + 0.999) / 4, (1 - 0.999) / 4
+    equal = np.array([[d, o], [o, d]])
+    half = Categorical.from_probs(jnp.full(2, 0.5))
+    priors = {n: half for n in cats}
+    for name, joint in zip(names, (equal, equal, equal[:, ::-1]), strict=True):
+        weights = np.repeat(joint.reshape(-1), 2) * rng.dirichlet(np.ones(2) * 3, size=4).reshape(
+            -1
+        )
+        priors[name] = ModeMixtureGaussian(
+            log_weights=jnp.log(jnp.asarray(weights / weights.sum())),
+            means=jnp.asarray(rng.normal(size=(8, 1))),
+            chols=jnp.asarray(np.sqrt(rng.uniform(0.3, 0.6, size=(8, 1, 1)))),
+            mode_log_probs=jnp.asarray(np.where(np.repeat(np.eye(4), 2, axis=0) > 0, 0.0, -np.inf)),
+            parent_sizes=(2, 2),
+            banked_parents=2,
+        )
+    likelihood = {
+        f"m{i}": LinearGaussianObservation(
+            H=jnp.asarray(rng.normal(size=(2, 1, 1)) * 0.3 + 1),
+            c=jnp.asarray(rng.normal(size=(2, 1)) * 1.5),
+            noise=jnp.asarray(rng.uniform(0.2, 0.4, size=(2, 1, 1))),
+        )
+        for i in range(3)
+    }
+    transition = {
+        n: ConditionalCategorical(log_table=jnp.log(jnp.full((2, 1), 0.5)), parent_ndims=1)
+        for n in cats
+    }
+    innovations = ConditionalGaussian(
+        loc=jnp.zeros((2, 2, 1)),
+        chol=jnp.broadcast_to(0.1 * jnp.eye(1), (2, 2, 1, 1)),
+        parent_ndims=2,
+    )
+    for name in names:
+        transition[name] = LinearGaussianTransition(F=jnp.eye(1), innovations=innovations)
+    system = System(
+        A_deps=((3, 0), (4, 1), (5, 2)),
+        B_deps=((), (), (), *own),
+        controlled=(False,) * 6,
+        policy_len=1,
+        mixture_k=8,
+        mixture_schedule="mode_aligned",
+        num_iters=num_iters,
+        modality_names=("m0", "m1", "m2"),
+        state_names=(*cats, *names),
+    )
+    params = SystemParams(
+        likelihood=likelihood,
+        transition=transition,
+        initial_state_prior=priors,
+        obs_targets={},
+        state_targets={},
+        terminal_targets={},
+    )
+    obs = {f"m{i}": jnp.asarray([rng.normal() * 0.8]) for i in range(3)}
+    return system, params, priors, obs
+
+
+def test_the_rounds_on_a_loop_enter_the_free_energy_and_it_settles_with_them():
+    """A ring whose prior joints contradict each other has not converged after 16 rounds: the
+    free energy counts the rounds' normalisers, so it still moves with their number, and no
+    longer does once the beliefs have stopped moving."""
+    free_energy = {}
+    for rounds in (16, 1500, 3000):
+        system, params, priors, obs = _frustrated_ring(rounds)
+        post, detail = _infer_with(system, params, obs, priors)
+        free_energy[rounds] = float(detail.free_energy)
+    assert _agreement(system, post) < 1e-10
+    assert abs(free_energy[16] - free_energy[1500]) > 1e-3
+    assert abs(free_energy[1500] - free_energy[3000]) < 1e-9
+
+
 def test_a_tick_on_clusters_joined_in_a_loop_is_differentiable():
     """The settling rounds are a fixed count, so a posterior probability on a loop of clusters,
     which they set, has a finite gradient that matches a central difference; so has the free
-    energy, which they do not enter."""
+    energy, which their normalisers enter."""
     system, params, priors, obs, _ = _two_clusters(((("x", (0, 3)), ("w", (3,)))), 60)
 
     def tick(shift):

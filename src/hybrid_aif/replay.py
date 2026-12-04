@@ -61,9 +61,10 @@ class Replay(NamedTuple):
     #: policy module, and ``None`` over a continuous action space with no module.
     action_log_prob: Array | None
     #: ``-free_energy``: the tick's log evidence where its posterior is exact (every modality
-    #: linear-Gaussian, or one categorical state factor) and a lower bound otherwise, so its sum
-    #: over the valid ticks is the prequential description length of the record under the model
-    #: as it stood at each tick.
+    #: linear-Gaussian, or one categorical state factor) and otherwise a lower bound or an
+    #: estimate (``InferenceDetail.free_energy`` says which), so its sum over the valid ticks is
+    #: the prequential description length of the record under the model as it stood at each
+    #: tick, to that accuracy.
     log_evidence: Array | None
     #: The per-tick variational free energy (``InferenceDetail.free_energy``); ``None`` on the
     #: amortized path.
