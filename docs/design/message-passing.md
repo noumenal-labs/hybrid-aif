@@ -198,8 +198,14 @@ depends on its structure.
   determined for exponential-family nodes: a message from a factor to a variable in natural
   parameters, a message from a variable to a factor as expected sufficient statistics, and per
   node family a product of marginals, an entropy, and the like. Open to revision.
-- **M8: the sweep's start was to go in now; withdrawn on the measurement (E7), pending Alex.**
-  The other seams wait for the new machinery.
+- **M8: the sweep's start was to go in now; withdrawn on the measurement (E7).** The other
+  seams wait for the new machinery.
+- **M9 (opened 2026-12-04, replacing M4): one notion of schedule at both levels.** Alex: the
+  scheduling of message passing should not be a different thing from the scheduling `run`
+  offers; using the same options and mechanism across scales "is certainly right"; what else is
+  then unified is open, and the matter is speculative beside finishing the mode-mixture work.
+  How the two timescales relate is not ruled on and carries no requirement yet; it gets a
+  round of its own. Nothing is built.
 
 ## Decisions to walk
 
@@ -309,6 +315,8 @@ effect has not been measured; without a measurement there is no case for either.
 *Recommendation.* (a) now. Measure the effect on a model with both couplings before
 considering (b).
 
+*Folded into M9 (2026-12-04).*
+
 ### M5. How is a tick differentiated?
 
 *Situation.* E5. Every loop in a tick is a fixed count, unrolled. Under M3 (c) the cluster
@@ -368,6 +376,66 @@ Found in the inventory and proposed as *noted, not addressed here* unless pulled
   cluster;
 - the sweep starts from uniform, not from the prior;
 - three reduction rules inside inference.
+
+### M9. One notion of schedule, at two grains
+
+*Situation.* `run` orders nodes within a tick by `tick_order`: `"simultaneous"` (every node
+reads the round's start), `"sequential"` (each reads what stands, in a derived order) or
+`"async"` (sequential in a fresh random order each round). Inside one inference call the
+order is fixed per stage and `tick_order` does not reach it: the mean-field sweep is always
+simultaneous for `num_iters` iterations, the Gaussian modalities run once in declaration
+order, the closing exchange is sequential. E7: the simultaneous sweep can alternate between
+two states and never settle. The same 2,000 models, with damping (each factor's new
+log-belief mixed with its previous one, which keeps the fixed points of a mean-field sweep)
+and a random order:
+
+| Sweep | not at a fixed point, 16 iterations | 64 iterations | mean error in a marginal, 64 |
+|---|---|---|---|
+| simultaneous (the library's) | 10.6% | 9.6% | 0.120 |
+| simultaneous, damping 0.3 | 4.1% | 1.9% | 0.078 |
+| simultaneous, damping 0.5 | 6.4% | 0.4% | 0.073 |
+| sequential | 0.2% | 0% | 0.087 |
+| random order | 0.4% | 0% | 0.094 |
+
+Why the damped simultaneous sweep ends closer to exact on average has not been examined.
+
+*Proposal.* A schedule is an order over update units and a count. `run` applies one to nodes,
+once per tick; inference applies one to message updates, for a number of iterations inside a
+tick. The three orders are the same at both grains, with damping as an option of the
+simultaneous one. The kernels of M3 take the same schedule.
+
+*Two grains (Alex, 2026-12-04; nothing here is a requirement).* An observation needs a
+settling period after it enters, so a tick holds many message updates. Two things Alex holds
+with some confidence: the same orders should be on offer at both grains, and stating a model
+should not require thinking about how the grains relate. Stating that relation may still be
+possible, and useful, in some models.
+
+Open, for a round of its own with the considerations for and against aired:
+
+- Whether the temporal machinery that already declares models (layers at different
+  timescales) can or should also separate the timescale of inference from that of message
+  passing. It would be the self-consistent form; whether it is the right engineering is not
+  clear.
+- Whether observation is always coarser than message passing. Alex offered the picture of
+  message updates as operations on microstates and an observation as a macroscopic event (the
+  events at a colour's frequency against a pixel value arriving at the camera's rate) as an
+  illustration, not a claim. The other case is a system that goes on observing and acting
+  while its message passing settles, so that beliefs are read and evidence enters before a
+  fixed point is reached.
+- How much the relation between the grains must be tuned per situation, and so how flexible
+  it must be.
+
+*What it touches.* project-brief.md keeps the simultaneous sweep as an invariant because
+shape-identical factors can then be stacked into one update. Simultaneous with damping keeps
+that as it is; a sequential order keeps it where factors sharing no modality are updated
+together. hybrid-system.md D2 declined a `Schedule` type for per-step weight schedules and
+left "within-step cycles / iterative message passing" to the factor-graph question, which is
+this one, so nothing there is contradicted. The former M4 (outer passes over sweep, continuous
+evidence and closing exchange) becomes a question of this schedule's count.
+
+*Open.* The default: simultaneous undamped is today's and the one that cycles, and any other
+default moves numbers in coupled discrete models, the pymdp parity tests included. What else
+is unified with the schedule, and the round on the two grains above. Not for now: the mode-mixture work is finished first.
 
 ## Records this round does not reopen
 
