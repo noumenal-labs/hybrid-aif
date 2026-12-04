@@ -254,6 +254,7 @@ def mirror_components(
             modality_names=(),
             mixture_k=system.mixture_k,
             mixture_schedule=system.mixture_schedule,
+            mixture_surplus=system.mixture_surplus,
             policy_len=1,
             epistemic=False,
             **{**spec.system, "emissions": tuple(spec.emissions)},

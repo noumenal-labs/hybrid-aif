@@ -33,6 +33,7 @@ from hybrid_aif.distributions import (
     ConditionalGaussian,
     Gaussian,
     MixtureGaussian,
+    ModeMixtureGaussian,
 )
 from hybrid_aif.factors import LinearGaussianObservation, LinearGaussianTransition
 from hybrid_aif.inference.mixture_filter import (
@@ -58,6 +59,8 @@ X_PRIOR = MixtureGaussian(
     means=jnp.asarray([[-1.0], [-0.5], [1.0], [1.5]]),
     chols=jnp.asarray([[[0.4]], [[0.3]], [[0.5]], [[0.35]]]),
 )
+# The same prior marked as banks over the mode, as a mode-aligned system reads it.
+X_BANKS = ModeMixtureGaussian.from_banks(X_PRIOR, (2,))
 MODE_PRIOR = Categorical.from_probs(jnp.asarray([0.6, 0.4]))
 SPB = 2  # slots per bank
 
@@ -142,7 +145,7 @@ def exact_filter_reference(x_prior, mode_prior_probs, y_val):
 def test_infer_states_factor_posterior_matches_enumeration():
     system, params = make_system(), make_params()
     y = jnp.asarray([0.8])
-    priors = {"mode": MODE_PRIOR, "x": X_PRIOR}
+    priors = {"mode": MODE_PRIOR, "x": X_BANKS}
     x_post = system.infer_states(params, {"y": y}, priors=priors)[0]["x"]
     post_w, post_mu, post_var, _ = exact_filter_reference(X_PRIOR, MODE_PRIOR.probs, 0.8)
     np.testing.assert_allclose(np.asarray(jax.nn.softmax(x_post.log_weights)), post_w, atol=1e-5)
@@ -153,7 +156,7 @@ def test_infer_states_factor_posterior_matches_enumeration():
 def test_infer_states_mode_posterior_matches_enumeration():
     system, params = make_system(), make_params()
     y = jnp.asarray([0.8])
-    priors = {"mode": MODE_PRIOR, "x": X_PRIOR}
+    priors = {"mode": MODE_PRIOR, "x": X_BANKS}
     mode_post = system.infer_states(params, {"y": y}, priors=priors)[0]["mode"]
     _, _, _, mode_ref = exact_filter_reference(X_PRIOR, MODE_PRIOR.probs, 0.8)
     assert isinstance(mode_post, Categorical)
@@ -165,7 +168,7 @@ def test_mode_posterior_shifts_toward_evidence():
     (the right-basin bank), starting from a mode-0-favoring prior."""
     system, params = make_system(), make_params()
     post, _ = system.infer_states(
-        params, {"y": jnp.asarray([1.4])}, priors={"mode": MODE_PRIOR, "x": X_PRIOR}
+        params, {"y": jnp.asarray([1.4])}, priors={"mode": MODE_PRIOR, "x": X_BANKS}
     )
     mode_post = post["mode"]
     assert float(mode_post.probs[1]) > float(MODE_PRIOR.probs[1])
@@ -195,10 +198,10 @@ def test_mode_evidence_message_hand_computed_two_mode():
 def test_infer_states_priors_none_uses_D():
     """priors=None resolves the declared D (unconditional mode prior + mixture D)."""
     system = make_system()
-    params = make_params(initial_state_prior={"mode": MODE_PRIOR, "x": X_PRIOR})
+    params = make_params(initial_state_prior={"mode": MODE_PRIOR, "x": X_BANKS})
     post, _ = system.infer_states(params, {"y": jnp.asarray([0.8])})
     post2, _ = system.infer_states(
-        params, {"y": jnp.asarray([0.8])}, priors={"mode": MODE_PRIOR, "x": X_PRIOR}
+        params, {"y": jnp.asarray([0.8])}, priors={"mode": MODE_PRIOR, "x": X_BANKS}
     )
     a, b = post["mode"], post["x"]
     a2, b2 = post2["mode"], post2["x"]
@@ -208,7 +211,7 @@ def test_infer_states_priors_none_uses_D():
 
 def test_infer_states_jits():
     system, params = make_system(), make_params()
-    priors = {"mode": MODE_PRIOR, "x": X_PRIOR}
+    priors = {"mode": MODE_PRIOR, "x": X_BANKS}
     f = jax.jit(lambda p, y: system.infer_states(p, {"y": y}, priors=priors))
     mode_post = f(params, jnp.asarray([0.8]))[0]["mode"]
     mode_ref = system.infer_states(params, {"y": jnp.asarray([0.8])}, priors=priors)[0]["mode"]
@@ -249,14 +252,16 @@ def test_infer_states_mode_aligned_path_is_the_two_kernel_reference():
     system, params = make_system(), make_params()
     y = jnp.asarray([0.8])
     post, detail = system.infer_states(
-        params, {"y": y}, priors={"mode": MODE_PRIOR, "x": X_PRIOR}, detail=True
+        params, {"y": y}, priors={"mode": MODE_PRIOR, "x": X_BANKS}, detail=True
     )
     mode_post, x_post = post["mode"], post["x"]
     post_ref, log_ev_ref = condition_mixture(X_PRIOR, H, C, R_CHOL, y)
     ll_ref = observation_loglik(X_PRIOR, H, C, R_CHOL, y)
     (mode_ref,) = mode_evidence_message((MODE_PRIOR,), X_PRIOR.log_weights, ll_ref)
     for a, b in zip(
-        jax.tree_util.tree_leaves(x_post), jax.tree_util.tree_leaves(post_ref), strict=True
+        jax.tree_util.tree_leaves(x_post.mixture),
+        jax.tree_util.tree_leaves(post_ref),
+        strict=True,
     ):
         np.testing.assert_array_equal(np.asarray(a), np.asarray(b))
     # the evidence is read under the mode belief, which here is the mixture's own bank mass:
@@ -410,7 +415,7 @@ def _three_policies(controlled):
 def test_state_info_gain_flows_through_score_policies_and_toggles():
     system = make_system(policy_len=2)
     params = make_params(state_targets={"x": X_PRIOR})
-    beliefs = {"mode": Categorical(logits=jnp.zeros(2)), "x": X_PRIOR}
+    beliefs = {"mode": Categorical(logits=jnp.zeros(2)), "x": X_BANKS}
     pols = _three_policies(system.controlled)
     tree = system.score_policies(params, beliefs, pols)
     assert set(tree["infogain"]) == {"y"}
@@ -440,7 +445,7 @@ def test_state_info_gain_flat_when_observation_stream_action_independent():
         },
         state_targets={"x": X_PRIOR},
     )
-    beliefs = {"mode": Categorical(logits=jnp.zeros(2)), "x": X_PRIOR}
+    beliefs = {"mode": Categorical(logits=jnp.zeros(2)), "x": X_BANKS}
     pols = _three_policies(system.controlled)
     tree = system.score_policies(params, beliefs, pols)
     sig = tree["infogain"]["y"]

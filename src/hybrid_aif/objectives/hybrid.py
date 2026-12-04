@@ -58,6 +58,7 @@ from hybrid_aif.distributions import (
     MLPConditional,
 )
 from hybrid_aif.distributions.gaussian import sigma_points
+from hybrid_aif.distributions.mode_mixture import ModeMixtureGaussian, reduce_mode_mixture
 from hybrid_aif.dtypes import as_float
 from hybrid_aif.factors import (
     LGObservation,
@@ -74,12 +75,14 @@ from hybrid_aif.factors import (
 from hybrid_aif.inference.emission import is_emission
 from hybrid_aif.inference.linear_gaussian import DiagonalNoise, condition_on_expected, predict
 from hybrid_aif.inference.linearise import linear_model
-from hybrid_aif.inference.mixture_filter import (
-    _joint_log_probs,
-    bank_prior_log_weights,
-    fit_banks,
-)
+from hybrid_aif.inference.mixture_filter import _joint_log_probs, _log_matmul
 from hybrid_aif.inference.mixture_rollout import propagate
+from hybrid_aif.inference.mode_mixture import (
+    absorb_parent_beliefs,
+    fit_mode_mixture,
+    grown_mode_mixture,
+    mode_joint_log_probs,
+)
 from hybrid_aif.interval import Interval
 from hybrid_aif.objectives import registry
 from hybrid_aif.objectives.base import INFOGAIN, TermTree, merge
@@ -793,13 +796,19 @@ def as_mixture(q: Gaussian | MixtureGaussian, k: int) -> MixtureGaussian:
     return pad_mixture(q, k)
 
 
-def bank_parents(
+def mode_cluster_parents(
     B_deps: tuple[tuple[int, ...], ...], families: tuple[str, ...], mixture_schedule: str
 ) -> tuple[tuple[int, ...], ...]:
-    """Per factor, its own mode parents where its mixture lies in mode-owned banks over them: a
-    mixture-carried factor under ``"mode_aligned"`` whose transition switches on categorical
-    factors (all of its parents); empty for every other factor (design: mixture-filtering.md
-    D2, D3)."""
+    """Per factor, the categorical factors it is held jointly with, in ``B_deps`` order, or
+    ``()``: the one statement of which variables a belief holds jointly.
+
+    Under ``"mode_aligned"`` a mixture-carried factor whose transition switches on categorical
+    factors (all of its state parents, its *own mode parents*) is a cluster with them: its belief
+    is a :class:`~hybrid_aif.distributions.ModeMixtureGaussian` over its state and their joint
+    configuration, each own parent keeping a categorical belief of its own that agrees with the
+    cluster's marginal once the messages between them are delivered. Every other factor holds no
+    parent jointly (design: mixture-filtering.md D2, D3 and its notes of 2026-11-28 and
+    2026-12-02)."""
     return tuple(
         tuple(B_deps[f])
         if mixture_schedule == "mode_aligned"
@@ -812,44 +821,68 @@ def bank_parents(
     )
 
 
-def banked_mixture(
-    q: Gaussian | MixtureGaussian, k: int, own: tuple[Categorical, ...]
-) -> MixtureGaussian:
-    """``q`` as a mixture of exactly ``k`` components in mode-owned banks over parents of beliefs
-    ``own`` (:func:`~hybrid_aif.inference.mixture_filter.fit_banks`). A mixture whose component
-    count is a multiple of the configuration count ``M`` already lies in banks; a Gaussian, or a
-    mixture whose count is not, is independent of the modes, and each bank takes all of it at
-    its configuration's joint belief (``M K`` components) before the banks are fitted to
-    ``k``."""
-    sizes = tuple(b.probs.shape[-1] for b in own)
-    n = math.prod(sizes)
-    m = q if isinstance(q, MixtureGaussian) else MixtureGaussian.from_gaussian(q)
-    K = m.num_components
-    if K % n:
-        lw = jax.nn.log_softmax(m.log_weights, axis=-1)
-        joint = _joint_log_probs(own)
-        order = np.tile(np.arange(K), n)
-        m = MixtureGaussian(
-            log_weights=(joint[..., :, None] + lw[..., None, :]).reshape(lw.shape[:-1] + (n * K,)),
-            means=m.means[..., order, :],
-            chols=m.chols[..., order, :, :],
+def as_mode_cluster(
+    q: Gaussian | MixtureGaussian, own: tuple[Categorical, ...]
+) -> ModeMixtureGaussian:
+    """A cluster factor's belief as a :class:`~hybrid_aif.distributions.ModeMixtureGaussian`
+    over its own mode parents of beliefs ``own``: one already is, used as it is; a Gaussian or a
+    plain mixture is independent of the modes, its components each holding the parents' joint
+    belief (:meth:`~hybrid_aif.distributions.ModeMixtureGaussian.independent`), whatever its
+    component count."""
+    sizes = tuple(int(b.probs.shape[-1]) for b in own)
+    if isinstance(q, ModeMixtureGaussian):
+        if q.parent_sizes != sizes:
+            raise ValueError(
+                f"a mode-joint belief over parents of sizes {q.parent_sizes} was given for a "
+                f"factor whose own mode parents have sizes {sizes}"
+            )
+        return q
+    return ModeMixtureGaussian.independent(q, _joint_log_probs(own), sizes)
+
+
+def canonical_cluster(
+    q: Gaussian | MixtureGaussian, own: tuple[Categorical, ...], k: int, surplus: int = 0
+) -> ModeMixtureGaussian:
+    """A cluster factor's belief in the form the library carries it, the one place its layout is
+    settled: its :class:`~hybrid_aif.distributions.ModeMixtureGaussian` (:func:`as_mode_cluster`)
+    at exactly ``k`` components (:func:`~hybrid_aif.inference.mode_mixture.fit_mode_mixture`).
+
+    Without surplus this is the invariant every later step keeps: the belief lies in banks over
+    its own mode parents (``banked_parents``), each component's table one-hot on them and no
+    configuration holding mass in more than ``k / M`` components (its slots). A prediction and a
+    switching update reduce to it, a non-switching update and discrete evidence keep it. A belief
+    not known to satisfy it (a plain prior read as independent of the modes, a mode-joint belief
+    built by hand) is split into its (component, configuration) pairs and brought to it by
+    Runnalls within each configuration. With a surplus the merge across configurations mixes
+    the tables, so nothing is recorded (``banked_parents`` 0)."""
+    cluster = fit_mode_mixture(as_mode_cluster(q, own), k, surplus)
+    if surplus and cluster.banked_parents:
+        cluster = ModeMixtureGaussian(
+            log_weights=cluster.log_weights,
+            means=cluster.means,
+            chols=cluster.chols,
+            mode_log_probs=cluster.mode_log_probs,
+            parent_sizes=cluster.parent_sizes,
         )
-    return fit_banks(m, k, n)
+    return cluster
 
 
 def prepare_beliefs(
     beliefs: tuple[Belief, ...],
     families: tuple[str, ...],
     mixture_k: int | None,
-    own_modes: tuple[tuple[int, ...], ...] = (),
+    clusters: tuple[tuple[int, ...], ...] = (),
+    surplus: int = 0,
 ) -> tuple[Belief, ...]:
-    """Beliefs as the planning carry: mixture-family factors at exactly ``mixture_k``, those
-    with own mode parents in ``own_modes`` (:func:`bank_parents`) in banks over them
-    (:func:`banked_mixture`)."""
+    """Beliefs as the planning carry: mixture-family factors at exactly ``mixture_k``; a factor
+    with own mode parents in ``clusters`` (:func:`mode_cluster_parents`) as its
+    :class:`~hybrid_aif.distributions.ModeMixtureGaussian` in its carried form
+    (:func:`canonical_cluster`, ``surplus`` extra slots per configuration before its
+    cross-configuration merge)."""
     return tuple(
         (
-            banked_mixture(q, mixture_k, tuple(beliefs[g] for g in own_modes[f]))
-            if f < len(own_modes) and own_modes[f]
+            canonical_cluster(q, tuple(beliefs[g] for g in clusters[f]), mixture_k, surplus)
+            if f < len(clusters) and clusters[f]
             else as_mixture(q, mixture_k)
         )
         if fam == MIXTURE
@@ -1574,6 +1607,7 @@ def _nonlinear_mixture_step(
     *,
     log_weights: Array | None = None,
     aux=None,
+    reduce: Callable | None = None,
 ):
     """A mixture-carried factor through a nonlinear transition, switched by its discrete state
     parents: each of the ``K`` components through :func:`_nonlinear_step` once per joint mode
@@ -1583,7 +1617,8 @@ def _nonlinear_mixture_step(
     ``k`` as :func:`_mixture_step` reduces. The grown mixture is component-major (slot
     ``k M + j``), :func:`~hybrid_aif.inference.mixture_rollout.propagate`'s layout, so the
     mode-aligned reduction keeps each mode's slots. With no state parent ``M = 1`` and the step
-    is the per-component one. ``log_weights`` and ``aux`` are :func:`_mixture_step`'s. Design:
+    is the per-component one. ``log_weights``, ``aux`` and ``reduce`` are :func:`_mixture_step`'s.
+    Design:
     docs/design/nonlinear-transitions.md N4 (amended 2026-11-15)."""
     M = math.prod(mode_shape)
     if log_weights is not None:
@@ -1611,6 +1646,8 @@ def _nonlinear_mixture_step(
     chols = jnp.swapaxes(stepped.chol, 0, 1).reshape((K * M, d, d))
     log_w = (q.log_weights[:, None] + logw).reshape((K * M,))
     grown = MixtureGaussian(log_weights=log_w, means=means, chols=chols)
+    if reduce is not None:
+        return reduce(grown, aux)
     return _reduce_grown(grown, k, schedule, M, aux)
 
 
@@ -1668,6 +1705,7 @@ def _mixture_step(
     *,
     log_weights: Array | None = None,
     aux=None,
+    reduce: Callable | None = None,
 ):
     """The switching composition: exact grow through all modes, then reduce(k).
 
@@ -1679,7 +1717,9 @@ def _mixture_step(
     parameters-within-the-plan.md D2, or the mode transition from each component's bank,
     :func:`make_transition`); ``aux`` is a per-component side statistic of the grown
     mixture (``(K M, ...)``, component-major) merged through the reduce, and the step then
-    returns ``(mixture, aux)``.
+    returns ``(mixture, aux)``. ``reduce``, when given, replaces the reduce half: it takes the
+    grown mixture and ``aux`` and returns what the step returns (a cluster factor's reduction,
+    :func:`make_transition`).
     """
     d = B_f.dim
     bs = inputs.loc.reshape((-1, d))
@@ -1706,6 +1746,8 @@ def _mixture_step(
         Gs = jnp.broadcast_to(G, (M, d, du)) if G.ndim == 2 else G.reshape((-1, d, du))
         bs, Q_chols = _push_input(bs, Q_chols, Gs, inputs.u_mean, inputs.u_root)
     grown = propagate(q, Fs, bs, Q_chols, logw)
+    if reduce is not None:
+        return reduce(grown, aux)
     return _reduce_grown(grown, k, schedule, M, aux)
 
 
@@ -1941,52 +1983,93 @@ class PairRead(NamedTuple):
     weights: Array
 
 
-def banked_mixture_prior(q: Belief, own: tuple[Categorical, ...]) -> MixtureGaussian | None:
-    """A mixture in mode-owned banks over parents of beliefs ``own`` with each bank at its mode
-    prior (the bank joint brought up to date by the beliefs,
-    :func:`~hybrid_aif.inference.mixture_filter.bank_prior_log_weights`); ``None`` where ``q``
-    carries no banks (no own parent, not a mixture, or a component count not a multiple of the
-    configuration count)."""
-    n = math.prod(b.probs.shape[-1] for b in own)
-    if not own or not isinstance(q, MixtureGaussian) or q.num_components % n:
-        return None
-    lw = bank_prior_log_weights(q.log_weights, own)
-    return MixtureGaussian(log_weights=lw, means=q.means, chols=q.chols)
+def cluster_prior(q: Belief, own: tuple[Categorical, ...]) -> ModeMixtureGaussian:
+    """A cluster factor's belief (:func:`as_mode_cluster`) brought up to date with the beliefs
+    ``own`` of its own mode parents (:func:`~hybrid_aif.inference.mode_mixture.
+    absorb_parent_beliefs`): the joint a step of the cluster starts from."""
+    cluster = as_mode_cluster(q, own)
+    cluster, _ = absorb_parent_beliefs(
+        cluster, tuple(range(len(own))), tuple(b.log_probs for b in own)
+    )
+    return cluster
 
 
-def bank_levels(sizes: tuple[int, ...], k: int) -> np.ndarray:
-    """``(k, len(sizes))``: the level of each own parent (of ``sizes``) in the bank of each of
-    ``k`` components in mode-owned banks (configurations row-major)."""
+def configuration_levels(sizes: tuple[int, ...]) -> np.ndarray:
+    """``(M, len(sizes))``: the level of each parent (of ``sizes``) at each joint configuration,
+    row-major. Static."""
     n = math.prod(sizes)
-    grid = np.stack(np.unravel_index(np.arange(n), sizes), axis=-1).reshape(n, len(sizes))
-    return grid[np.arange(k) // (k // n)]
+    return np.stack(np.unravel_index(np.arange(n), sizes), axis=-1).reshape(n, len(sizes))
 
 
-def pair_inputs(
-    qs: tuple[Belief, ...],
-    read: tuple[Belief, ...],
+def cluster_pair_read(
+    log_table: Array,
+    parent_ndims: int,
     f: int,
     g: int,
     B_deps: tuple[tuple[int, ...], ...],
+    read: tuple[Belief, ...],
+    cluster: ModeMixtureGaussian,
     own: tuple[int, ...],
-) -> tuple[MixtureGaussian, dict[int, Array] | None]:
-    """The mixture and the per-component parents :func:`pair_read` reads for the closed pair of
-    tabular factor ``f`` and mixture-carried ``g``: ``g``'s pre-step mixture, or, where it lies
-    in banks over its own mode parents ``own``, that mixture at its banks' mode prior
-    (:func:`banked_mixture_prior`) with ``f``'s parents among ``own`` read at each component's
-    bank's levels (one-hots, ``(K, ·)``)."""
-    mixture = banked_mixture_prior(qs[g], tuple(qs[h] for h in own))
-    if mixture is None:
-        return qs[g], None
-    levels = bank_levels(tuple(qs[h].probs.shape[-1] for h in own), mixture.num_components)
-    given = {
-        h: jax.nn.one_hot(
-            levels[:, own.index(h)], read[h].probs.shape[-1], dtype=read[h].probs.dtype
-        )
-        for h in B_deps[f]
-        if h in own
-    }
-    return mixture, given
+    grid: Grid,
+    index,
+) -> tuple[PairRead, Array]:
+    """The closed pair of tabular factor ``f`` and cluster factor ``g`` (own mode parents
+    ``own``) read per (component, configuration) of ``g``'s pre-step ``cluster``: component
+    ``z`` at its cell mass, ``f``'s parents among ``own`` at the configuration's levels, its
+    other parents as ``read`` holds them (:func:`pair_read`). Returns the :class:`PairRead` per
+    component, its child and parents averaged over the configurations under ``q(c | z)``
+    (each one's read where the tables are one-hot), and the child per (component,
+    configuration), ``(K, M, L)``."""
+    sizes = tuple(int(s) for s in cluster.parent_sizes)
+    levels = configuration_levels(sizes)
+    K = cluster.num_components
+
+    def at(config_levels: Array) -> PairRead:
+        given = {
+            h: jnp.broadcast_to(
+                jax.nn.one_hot(
+                    config_levels[own.index(h)],
+                    read[h].probs.shape[-1],
+                    dtype=read[h].probs.dtype,
+                ),
+                (K, read[h].probs.shape[-1]),
+            )
+            for h in B_deps[f]
+            if h in own
+        }
+        return pair_read(log_table, parent_ndims, f, g, B_deps, read, cluster, grid, index, given)
+
+    per = jax.vmap(at)(jnp.asarray(levels))  # fields (M, K, ...)
+    table = jnp.exp(cluster.mode_log_probs)  # (K, M)
+    child = jnp.einsum("km,mkl->kl", table, per.child)
+    parents = tuple(jnp.einsum("km,mkl->kl", table, p) for p in per.parents)
+    return PairRead(child, parents, per.weights[0]), jnp.swapaxes(per.child, 0, 1)
+
+
+def cluster_transition_log_weights(
+    cluster: ModeMixtureGaussian, per_parent: tuple[Array, ...]
+) -> Array:
+    """``log Σ_c q(c | z) T(c' | c, z)``, ``(K, M')``: each component's weight on each new
+    configuration of its own mode parents.
+
+    ``per_parent`` holds, per own parent ``i`` in order, ``log T_i(c'_i | c, z)`` as
+    ``(K_i, M_i, L_i)``, ``K_i`` one (the same for every component) or ``K``, ``M_i`` one (the
+    same for every old configuration) or ``M``; ``T`` is their product."""
+    n = len(per_parent)
+    k = cluster.num_components
+    sizes = tuple(int(t.shape[-1]) for t in per_parent)
+    kz = max(int(t.shape[0]) for t in per_parent)
+    mc = max(int(t.shape[1]) for t in per_parent)
+    log_t = jnp.zeros((1, 1) + (1,) * n, cluster.mode_log_probs.dtype)
+    for a, t in enumerate(per_parent):
+        shape = (t.shape[0], t.shape[1]) + tuple(sizes[a] if b == a else 1 for b in range(n))
+        log_t = log_t + t.reshape(shape)
+    log_t = jnp.broadcast_to(log_t, (kz, mc) + sizes).reshape(kz, mc, math.prod(sizes))
+    if mc == 1:  # T reads no old configuration: Σ_c q(c | z) T(c') = T(c')
+        return jnp.broadcast_to(log_t[:, 0, :], (k, math.prod(sizes)))
+    if kz == 1:
+        return _log_matmul(cluster.mode_log_probs, log_t[0])
+    return _log_matmul(cluster.mode_log_probs[:, None, :], log_t)[:, 0, :]
 
 
 def pair_read(
@@ -2039,6 +2122,7 @@ def make_transition(
     *,
     table: ControlTable,
     space: ControlSpace,
+    mixture_surplus: int = 0,
     conditioners: tuple[Conditioner, ...] = (),
     present: Presence | None = None,
     sensed: SensedNodes | None = None,
@@ -2079,16 +2163,19 @@ def make_transition(
     factor's belief is the marginal ``Σ_i w_i q_i`` (design: parameters-within-the-plan.md D2).
 
     Under ``"mode_aligned"`` a mixture-carried factor whose transition switches on categorical
-    factors (its own mode parents, :func:`bank_parents`) holds its components in mode-owned
-    banks, bank ``c`` being ``p(x | c)``. Its components enter the step at their banks' mode prior
-    (:func:`banked_mixture_prior`: the bank joint brought up to date by the parents' pre-step
-    beliefs), and component ``k`` grows into mode ``c'`` at weight ``w_k T(c' | c(k))``, ``c(k)``
-    its bank and ``T`` the product over the own parents of each one's transition read at
-    ``c(k)``'s levels of its parents among the own (its other parents at their beliefs, its
-    control read as the step reads it); an own parent whose transition reads none of them enters
-    at its predicted belief, and a closed pair's at its per-component child, its parents among
-    the own read at the component's bank. A factor whose component count is not a multiple of
-    its bank count carries no banks and grows as above.
+    factors (its own mode parents, :func:`mode_cluster_parents`) is a cluster, its belief a
+    :class:`~hybrid_aif.distributions.ModeMixtureGaussian` ``q(z) q(c | z) q(x | z)``. It enters
+    the step brought up to date with its own parents' pre-step beliefs (:func:`cluster_prior`),
+    and component ``z`` grows into configuration ``c'`` at weight ``q(z) Σ_c q(c | z) T(c' | c)``
+    (:func:`cluster_transition_log_weights`), ``T`` the product over the own parents of each
+    one's transition read at ``c``'s levels of its parents among the own (its other parents at
+    their beliefs, its control read as the step reads it); an own parent whose transition reads
+    none of them enters at its predicted belief, and a closed pair's at its child per
+    (component, configuration) (:func:`cluster_pair_read`). The grown belief is reduced by
+    :func:`~hybrid_aif.distributions.mode_mixture.reduce_mode_mixture` to ``mixture_k`` with
+    ``mixture_surplus`` extra slots per configuration before its cross-configuration merge. An own
+    parent of exactly one cluster whose transition reads that cluster's own parents takes the
+    predicted cluster's marginal as its belief; one owned by two clusters keeps its own step.
 
     With ``learning`` (:class:`PlanLearning`) the closure is ``transition(qs, action, working)
     -> (qs, working)``: a table learned within the plan is read through the working counts'
@@ -2117,10 +2204,10 @@ def make_transition(
     }
     pairs = closed_pairs(declared, B_deps, families, cells)
     tables = learning.tables if learning is not None else ()
-    own_modes = bank_parents(B_deps, families, mixture_schedule)
-    # an own parent of exactly one banked factor whose transition reads that factor's own
-    # parents: its predicted belief is the predicted banks' marginal
-    bank_owner = {}
+    own_modes = mode_cluster_parents(B_deps, families, mixture_schedule)
+    # an own parent of exactly one cluster whose transition reads that cluster's own parents:
+    # its predicted belief is the predicted cluster's marginal
+    cluster_owner = {}
     for g in range(len(families)):
         owners = [f for f in range(len(families)) if g in own_modes[f]]
         if (
@@ -2129,7 +2216,7 @@ def make_transition(
             and families[g] == CATEGORICAL
             and any(h in own_modes[owners[0]] for h in B_deps[g])
         ):
-            bank_owner[g] = owners[0]
+            cluster_owner[g] = owners[0]
 
     def table_of(slot: str, i: int) -> WorkingTable | None:
         return None if learning is None else learning.of(slot, i)
@@ -2155,9 +2242,10 @@ def make_transition(
         read = cell_view(qs, cells)
         absorbed: dict[str, Array] = {}  # a plain working table's summed statistics
         merged: dict[str, Array] = {}  # a closed pair's counts after the grow and reduce
-        joint: dict[int, tuple] = {}  # g -> (f, its PairRead, working table or None, index)
-        banked: dict[int, MixtureGaussian | None] = {}
-        overrides: dict[int, Categorical] = {}  # an own parent's belief from its banks
+        # g -> (f, its PairRead, working table or None, child per (component, configuration))
+        joint: dict[int, tuple] = {}
+        clustered: dict[int, ModeMixtureGaussian] = {}
+        overrides: dict[int, Categorical] = {}  # an own parent's belief from its cluster
 
         def absorb(key: str, stats: Array) -> None:
             absorbed[key] = stats if key not in absorbed else absorbed[key] + stats
@@ -2171,23 +2259,29 @@ def make_transition(
             wt = table_of("transition", f)
             return B[f] if wt is None else _with_counts(declared[f], working[wt.key]).point()
 
-        def banks_of(g: int) -> MixtureGaussian | None:
-            if g not in banked:
-                banked[g] = banked_mixture_prior(qs[g], tuple(qs[h] for h in own_modes[g]))
-            return banked[g]
+        def cluster_of(g: int) -> ModeMixtureGaussian:
+            if g not in clustered:
+                clustered[g] = cluster_prior(qs[g], tuple(qs[h] for h in own_modes[g]))
+            return clustered[g]
 
-        def banked_joint(i: int, g: int, cal: MixtureGaussian, state_probs, decl) -> Array:
-            # own parent i's expected count statistic with its parents among g's own read
-            # jointly from g's banks at their mode prior: per component, those parents at its
-            # bank's levels, weighed by the component's weight
+        def one_hots(i: int, g: int) -> dict[int, np.ndarray]:
+            # own parent i's parents among g's own, one-hot (bool, (M, size)) at each
+            # configuration's levels
             own = own_modes[g]
-            levels = bank_levels(tuple(qs[h].probs.shape[-1] for h in own), cal.num_components)
-            onehots = {
-                h: jax.nn.one_hot(
-                    levels[:, own.index(h)], qs[h].probs.shape[-1], dtype=qs[h].probs.dtype
-                )
+            levels = configuration_levels(tuple(qs[h].probs.shape[-1] for h in own))
+            return {
+                h: levels[:, [own.index(h)]] == np.arange(qs[h].probs.shape[-1])
                 for h in B_deps[i]
                 if h in own
+            }
+
+        def cluster_joint(i: int, g: int, cluster: ModeMixtureGaussian, state_probs, decl):
+            # own parent i's expected count statistic with its parents among g's own read
+            # jointly from g's cluster: per configuration, those parents at its levels, weighed
+            # by the configuration's joint belief
+            fixed = {
+                h: jnp.asarray(v, state_probs[B_deps[i].index(h)].dtype)
+                for h, v in one_hots(i, g).items()
             }
 
             def one(at: dict) -> Array:
@@ -2200,28 +2294,18 @@ def make_transition(
                     _table_parents(decl, i, probs, action, table, layout),
                 )
 
-            stats = jax.vmap(one)(onehots)  # (K, ...)
-            return jnp.tensordot(jax.nn.softmax(cal.log_weights), stats, axes=1)
+            stats = jax.vmap(one)(fixed)  # (M, ...)
+            mass = jnp.exp(mode_joint_log_probs(cluster)).astype(stats.dtype)
+            return jnp.tensordot(mass, stats, axes=1)
 
-        def bank_child(i: int, g: int) -> Array:
-            # (K, L) log-probabilities of own parent i's next level given each component's bank
-            # of g: i's transition at the bank's levels of its parents among g's own, its other
-            # parents at their beliefs, the step's control read
-            own = own_modes[g]
-            sizes_o = tuple(qs[h].probs.shape[-1] for h in own)
-            n = math.prod(sizes_o)
-            grid = np.stack(np.unravel_index(np.arange(n), sizes_o), axis=-1).reshape(n, len(own))
+        def config_child(i: int, g: int) -> Array:
+            # (1, M, L) log-probabilities of own parent i's next level at each configuration of
+            # g's own parents: i's transition at the configuration's levels of its parents among
+            # them, its other parents at their beliefs, the step's control read
             B_i, index = table_at(i), control_index(i)
             dtype = qs[i].probs.dtype
             fixed = {
-                h: jnp.asarray(
-                    np.where(
-                        grid[:, [own.index(h)]] == np.arange(sizes_o[own.index(h)]), 0, -np.inf
-                    ),
-                    dtype,
-                )
-                for h in B_deps[i]
-                if h in own
+                h: jnp.where(v, 0.0, -jnp.inf).astype(dtype) for h, v in one_hots(i, g).items()
             }
 
             def one(levels: dict) -> Array:
@@ -2231,10 +2315,8 @@ def make_transition(
                 return _categorical_step(B_i, parents, index).probs
 
             probs = jax.vmap(one)(fixed)  # (M, L)
-            K = qs[g].num_components
-            probs = probs[np.arange(K) // (K // n)]
             live = probs > 0
-            return jnp.where(live, jnp.log(jnp.where(live, probs, 1.0)), -jnp.inf)
+            return jnp.where(live, jnp.log(jnp.where(live, probs, 1.0)), -jnp.inf)[None]
 
         for f, fam in enumerate(families):
             if fam == CATEGORICAL:
@@ -2244,12 +2326,24 @@ def make_transition(
                     g = pairs[f]
                     pn = B[f].parent_ndims
                     log_table = _log_mean(working[wt.key], pn) if wt is not None else B[f].log_probs
-                    mixture, given = pair_inputs(qs, read, f, g, B_deps, own_modes[g])
-                    pr = pair_read(
-                        log_table, pn, f, g, B_deps, read, mixture, cells[g], index, given
-                    )
+                    by_config = None
+                    if own_modes[g]:
+                        pr, by_config = cluster_pair_read(
+                            log_table,
+                            pn,
+                            f,
+                            g,
+                            B_deps,
+                            read,
+                            cluster_of(g),
+                            own_modes[g],
+                            cells[g],
+                            index,
+                        )
+                    else:
+                        pr = pair_read(log_table, pn, f, g, B_deps, read, qs[g], cells[g], index)
                     new[f] = Categorical.from_probs(pr.weights @ pr.child)
-                    joint[g] = (f, pr, wt)
+                    joint[g] = (f, pr, wt, by_config)
                     continue
                 parents = tuple(read[i] for i in B_deps[f])
                 B_f = table_at(f)
@@ -2261,9 +2355,8 @@ def make_transition(
                         for i in B_deps[f]
                     )
                     decl = declared[f]
-                    owner = bank_owner.get(f)
-                    cal = None if owner is None else banks_of(owner)
-                    if cal is None:
+                    owner = cluster_owner.get(f)
+                    if owner is None:
                         absorb(
                             wt.key,
                             expected_joint(
@@ -2273,7 +2366,10 @@ def make_transition(
                             ),
                         )
                     else:
-                        absorb(wt.key, banked_joint(f, owner, cal, state_probs, decl))
+                        absorb(
+                            wt.key,
+                            cluster_joint(f, owner, cluster_of(owner), state_probs, decl),
+                        )
             elif isinstance(B[f], MLPConditional):
                 given = entries(f)
                 inputs = tuple(
@@ -2310,30 +2406,53 @@ def make_transition(
             else:
                 mode_shape = tuple(new[i].probs.shape[-1] for i in B_deps[f])
                 extra: dict = {}
-                q_f = banks_of(f)
-                if q_f is not None:
-                    # mode-owned banks: component k grows into mode c' at w_k T(c' | its bank),
-                    # each own parent's transition read at the bank's levels of its parents
-                    # among the own, a closed pair's at the component, the rest at their beliefs
-                    mode_beliefs = tuple(
-                        Categorical.from_probs(jnp.maximum(joint[f][1].child, 1e-30))
-                        if f in joint and i == joint[f][0]
-                        else Categorical(logits=bank_child(i, f))
-                        if any(h in own_modes[f] for h in B_deps[i])
-                        else new[i]
-                        for i in B_deps[f]
-                    )
-                    extra["log_weights"] = _mode_log_weights(mode_beliefs)  # (K, M) or (M,)
+                if own_modes[f]:
+                    # a cluster: component z grows into configuration c' at
+                    # q(z) sum_c q(c | z) T(c' | c), each own parent's transition read at c's
+                    # levels of its parents among the own, a closed pair's per (component,
+                    # configuration), the rest at their predicted beliefs
+                    q_f = cluster_of(f)
+
+                    def log_t(i: int, f: int = f) -> Array:
+                        if f in joint and i == joint[f][0]:
+                            child = joint[f][3]  # (K, M, L)
+                            live = child > 0
+                            return jnp.where(live, jnp.log(jnp.where(live, child, 1.0)), -jnp.inf)
+                        if any(h in own_modes[f] for h in B_deps[i]):
+                            return config_child(i, f)
+                        return new[i].log_probs[None, None]
+
+                    if f in joint or any(
+                        any(h in own_modes[f] for h in B_deps[i]) for i in B_deps[f]
+                    ):
+                        extra["log_weights"] = cluster_transition_log_weights(
+                            q_f, tuple(log_t(i) for i in B_deps[f])
+                        )  # (K, M')
+                    else:  # T reads no old configuration: the predicted beliefs' joint
+                        extra["log_weights"] = _mode_log_weights(tuple(new[i] for i in B_deps[f]))
+
+                    def reduce(grown, aux, shape=mode_shape):
+                        out = reduce_mode_mixture(
+                            grown_mode_mixture(grown, shape),
+                            mixture_k,
+                            -(-mixture_k // math.prod(shape)) + mixture_surplus,
+                            aux=aux,
+                            grow_layout=True,
+                        )
+                        return out[0] if aux is None else (out[0], out[2])
+
+                    extra["reduce"] = reduce
                     marginal_of = tuple(
-                        (a, i) for a, i in enumerate(B_deps[f]) if bank_owner.get(i) == f
+                        (a, i) for a, i in enumerate(B_deps[f]) if cluster_owner.get(i) == f
                     )
                     if marginal_of:
-                        # the predicted banks' masses, sum_k w_k T(c' | bank(k)), and their
-                        # marginal over each such parent
+                        # the predicted cluster's masses, sum_z q(z) sum_c q(c | z) T(c' | c),
+                        # and their marginal over each such parent
+                        lw = extra["log_weights"]
                         masses = jnp.einsum(
                             "k,km->m",
                             jax.nn.softmax(q_f.log_weights),
-                            jnp.exp(extra["log_weights"]),
+                            jnp.exp(jnp.broadcast_to(lw, (q_f.num_components, lw.shape[-1]))),
                         ).reshape(mode_shape)
                         letters = "abcdefghijklmnopqrstuvwxyz"[: len(mode_shape)]
                         for a, i in marginal_of:
@@ -2345,7 +2464,7 @@ def make_transition(
                 else:
                     q_f = qs[f]
                 if f in joint:
-                    h, pr, wt = joint[f]
+                    h, pr, wt, _ = joint[f]
                     if "log_weights" not in extra:
                         mode_beliefs = tuple(
                             Categorical.from_probs(jnp.maximum(pr.child, 1e-30))
@@ -2570,8 +2689,8 @@ def make_step_terms(
     as a categorical parent; ``qs_prev`` keeps the Gaussian or mixture.
 
     ``mixture_schedule`` is the System's: under ``"mode_aligned"`` a switching linear-Gaussian
-    channel observing a mixture in mode-owned banks over its own mode parents
-    (:func:`bank_parents`) weighs each (component, mode configuration) pair by the banks' joint
+    modality observing a cluster factor (:func:`mode_cluster_parents`) weighs each (component,
+    mode configuration) pair by the cluster's joint
     (:func:`~hybrid_aif.objectives.continuous.switching_modes`), not by the product of the
     component's weight and the configuration's belief.
 
@@ -2718,7 +2837,7 @@ def _learned_step_terms(
     pairs = dict(learning.pairs)
     cells = options["cells"] or {}
     table = options["control_deps"]
-    own_modes = bank_parents(B_deps, families, options["mixture_schedule"])
+    own_modes = mode_cluster_parents(B_deps, families, options["mixture_schedule"])
     inner = make_step_terms(A, B, A_deps, B_deps, families, obs_targets, state_targets, **options)
 
     def step_terms(qs, action, t, qs_prev=None, working=None):
@@ -2742,19 +2861,14 @@ def _learned_step_terms(
                 g, pn = pairs[i], B[i].parent_ndims
                 index = control_read(action, i, table) if has_control_axes(table, i, pn) else ()
                 read = cell_view(prev, cells)
-                mixture, given = pair_inputs(prev, read, i, g, B_deps, own_modes[g])
-                pr = pair_read(
-                    _log_mean(working[wt.key], pn),
-                    pn,
-                    i,
-                    g,
-                    B_deps,
-                    read,
-                    mixture,
-                    cells[g],
-                    index,
-                    given,
-                )
+                log_table = _log_mean(working[wt.key], pn)
+                if own_modes[g]:
+                    cluster = cluster_prior(prev[g], tuple(prev[h] for h in own_modes[g]))
+                    pr, _ = cluster_pair_read(
+                        log_table, pn, i, g, B_deps, read, cluster, own_modes[g], cells[g], index
+                    )
+                else:
+                    pr = pair_read(log_table, pn, i, g, B_deps, read, prev[g], cells[g], index)
                 components[i] = registry.ComponentTable(
                     working[wt.key], pr.weights, pr.child, pr.parents
                 )
@@ -2927,7 +3041,7 @@ def _make_step_terms(
         if isinstance(declared[m], LinearGaussianObservationMNIW)
     )
     # per factor, its own mode parents where its mixture lies in mode-owned banks
-    own_modes = bank_parents(B_deps, families, mixture_schedule)
+    own_modes = mode_cluster_parents(B_deps, families, mixture_schedule)
     statics = registry.Statics(
         index=(),
         modality_names=mods,

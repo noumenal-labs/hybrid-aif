@@ -16,19 +16,26 @@ update is Bayes' rule on that form:
   ``q(z) Σ_c q(c | z) T(c' | c)``, with the one-hot table at ``c'``.
 
 The two grows multiply the component count by ``M``;
-:func:`~hybrid_aif.distributions.mode_mixture.reduce_mode_mixture` brings it back. The functions
+:func:`~hybrid_aif.distributions.mode_mixture.reduce_mode_mixture` brings it back
+(:func:`group_leading` lays a grow out for a reduction grouped by the leading parents,
+:func:`fit_mode_mixture` brings any belief to a budget). The belief and the parents' own
+categorical beliefs agree by messages: :func:`absorb_parent_beliefs` brings the belief up to date
+with newer beliefs about its parents, and :func:`mode_marginals` gives the beliefs it implies.
+:func:`pair_log_weights` weighs a switching modality's (component, mode) pairs. The functions
 take one belief (no batch axes) unless they say otherwise; ``jax.vmap`` maps them over a batch.
 """
 
 import math
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 from jax import Array
 
 from hybrid_aif.distributions.categorical import Categorical
 from hybrid_aif.distributions.gaussian import Gaussian
-from hybrid_aif.distributions.mode_mixture import ModeMixtureGaussian
+from hybrid_aif.distributions.mixture import MixtureGaussian
+from hybrid_aif.distributions.mode_mixture import ModeMixtureGaussian, reduce_mode_mixture
 from hybrid_aif.inference.linear_gaussian import condition, predict
 from hybrid_aif.inference.mixture_filter import (
     _log_matmul,
@@ -88,6 +95,7 @@ def extend_mode_mixture(q: ModeMixtureGaussian, log_probs: Array) -> ModeMixture
         chols=q.chols,
         mode_log_probs=table.reshape(table.shape[:-3] + (k, m * e)),
         parent_sizes=(*q.parent_sizes, e),
+        banked_parents=q.banked_parents,
     )
 
 
@@ -107,6 +115,7 @@ def sum_out_parent(q: ModeMixtureGaussian, parent: int) -> ModeMixtureGaussian:
         chols=q.chols,
         mode_log_probs=table.reshape(q.log_weights.shape + (math.prod(rest),)),
         parent_sizes=rest,
+        banked_parents=min(q.banked_parents, parent),
     )
 
 
@@ -144,6 +153,190 @@ def condition_mode_mixture_discrete(
     return _with_table(post_lw, q.means, q.chols, q, table), log_evidence
 
 
+def absorb_parent_beliefs(
+    q: ModeMixtureGaussian, parents: tuple[int, ...], log_beliefs: tuple[Array, ...]
+) -> tuple[ModeMixtureGaussian, Array]:
+    """Bring the belief up to date with newer beliefs about some of its parents.
+
+    ``parents`` are positions in ``parent_sizes`` and ``log_beliefs`` the newer log-beliefs
+    ``log q_g`` ``(..., size_g)`` about them. The belief absorbs the discrete evidence
+    ``ℓ(c) = Π_g q_g(c_g) / W_g(c_g)``, ``W_g`` its own marginal for parent ``g``
+    (:func:`mode_marginals`), a level it gives no mass contributing zero
+    (:func:`condition_mode_mixture_discrete`): with one parent its marginal for that parent is
+    then ``q_g`` on the levels it gives mass, and with beliefs equal to its marginals it is
+    unchanged. Returns ``(belief, log_normaliser)``, ``log Σ_c q(c) ℓ(c)``: zero for one parent
+    whose every level with belief has mass, lowered by the log of the belief mass on levels it
+    gives none. Batch axes broadcast."""
+    if not parents:
+        return q, jnp.zeros(q.batch_shape, q.mode_log_probs.dtype)
+    sizes = q.parent_sizes
+    n = len(sizes)
+    marginals = mode_marginals(q)
+    dtype = q.mode_log_probs.dtype
+    log_lik = jnp.zeros(q.batch_shape + sizes, dtype)
+    for g, log_b in zip(parents, log_beliefs, strict=True):
+        w_g = marginals[g].log_probs
+        empty = jnp.isneginf(w_g)
+        ratio = jnp.where(empty, -jnp.inf, jnp.asarray(log_b, dtype) - jnp.where(empty, 0.0, w_g))
+        shape = [1] * n
+        shape[g] = sizes[g]
+        log_lik = log_lik + ratio.reshape(ratio.shape[:-1] + tuple(shape))
+    return condition_mode_mixture_discrete(
+        q, log_lik.reshape(log_lik.shape[: log_lik.ndim - n] + (q.num_configurations,))
+    )
+
+
+def configuration_map(sizes: tuple[int, ...], positions: tuple[int, ...]) -> np.ndarray:
+    """``(M,)``: the joint configuration of the parents at ``positions`` (row-major in that
+    order) of each configuration of parents of ``sizes`` (row-major). Static."""
+    m = math.prod(sizes)
+    if not positions:
+        return np.zeros(m, int)
+    grid = np.stack(np.unravel_index(np.arange(m), sizes), axis=-1).reshape(m, len(sizes))
+    return np.ravel_multi_index(tuple(grid[:, p] for p in positions), [sizes[p] for p in positions])
+
+
+def pair_log_weights(q: ModeMixtureGaussian, parents: tuple[int | Array, ...]) -> Array:
+    """The ``(K, M_P)`` log-weight of each (component, joint configuration of ``parents``) pair.
+
+    ``parents`` are a modality's categorical parents in its order: an ``int`` is a parent the
+    belief holds (its position in ``parent_sizes``), an array the log-belief ``(n,)`` of a
+    parent outside it. The weight is ``q(z)`` times ``Σ_c q(c | z)`` over the configurations
+    that agree with the pair on the held parents, times the beliefs of the parents outside.
+    Normalised over both axes. Unbatched."""
+    held = tuple(p for p in parents if isinstance(p, int))
+    sizes = q.parent_sizes
+    dtype = q.mode_log_probs.dtype
+    lw = _log_softmax(q.log_weights, axis=-1)
+    if held:
+        to_held = configuration_map(sizes, held)
+        n_held = math.prod(sizes[p] for p in held)
+        reads = jnp.asarray(
+            np.where(to_held[:, None] == np.arange(n_held)[None, :], 0.0, -np.inf), dtype
+        )
+        log_held = _log_matmul(q.mode_log_probs, reads)  # (K, n_held)
+    else:
+        log_held = jnp.zeros((q.num_components, 1), dtype)
+    # the joint over (held, outside) parents, then the modality's order
+    out_sizes = [sizes[p] for p in held]
+    joint = log_held.reshape((q.num_components, *out_sizes))
+    for p in parents:
+        if isinstance(p, int):
+            continue
+        log_b = jnp.asarray(p, dtype)
+        joint = joint[..., None] + log_b.reshape((1,) * joint.ndim + (-1,))
+        out_sizes.append(log_b.shape[-1])
+    order_held = [i for i, p in enumerate(parents) if isinstance(p, int)]
+    order_out = [i for i, p in enumerate(parents) if not isinstance(p, int)]
+    position = order_held + order_out  # the joint's axes, in the modality's positions
+    perm = [0] + [1 + position.index(i) for i in range(len(parents))]
+    joint = jnp.transpose(joint, perm).reshape(q.num_components, -1)
+    return lw[:, None] + joint
+
+
+def grown_mode_mixture(m: MixtureGaussian, parent_sizes: tuple[int, ...]) -> ModeMixtureGaussian:
+    """A component-major grown mixture (slot ``s`` produced under configuration ``s % M`` of
+    parents of ``parent_sizes``, as :func:`~hybrid_aif.inference.mixture_rollout.propagate`
+    leaves it) as the belief whose slot ``s`` has the one-hot table at ``s % M``. Batch axes
+    broadcast through."""
+    sizes = tuple(int(s) for s in parent_sizes)
+    n_conf = math.prod(sizes)
+    n = m.num_components
+    if n % n_conf:
+        raise ValueError(f"grown_mode_mixture: {n} grown components over {n_conf} configurations")
+    table = _one_hot_tables(n // n_conf, n_conf, m.means.dtype)
+    return ModeMixtureGaussian(
+        log_weights=m.log_weights,
+        means=m.means,
+        chols=m.chols,
+        mode_log_probs=jnp.broadcast_to(table, m.batch_shape + table.shape),
+        parent_sizes=sizes,
+        banked_parents=len(sizes),
+    )
+
+
+def split_configurations(q: ModeMixtureGaussian) -> ModeMixtureGaussian:
+    """The same belief with every (component, configuration) pair a component: component
+    ``z · M + c`` of weight ``q(z) q(c | z)``, ``q(x | z)``'s moments and the one-hot table at
+    ``c``, the layout :func:`~hybrid_aif.distributions.mode_mixture.reduce_mode_mixture` takes.
+    Unbatched."""
+    k, n_conf, d = q.num_components, q.num_configurations, q.dim
+    lw = _log_softmax(q.log_weights, axis=-1)[:, None] + q.mode_log_probs
+    order = np.repeat(np.arange(k), n_conf)
+    return ModeMixtureGaussian(
+        log_weights=_log_softmax(lw.reshape(k * n_conf), axis=-1),
+        means=q.means[order].reshape(k * n_conf, d),
+        chols=q.chols[order].reshape(k * n_conf, d, d),
+        mode_log_probs=_one_hot_tables(k, n_conf, lw.dtype),
+        parent_sizes=q.parent_sizes,
+        banked_parents=len(q.parent_sizes),
+    )
+
+
+def group_leading(grown: ModeMixtureGaussian, n_groups: int) -> ModeMixtureGaussian:
+    """A grown belief (slot ``z · M + u``, as the grows here leave it) laid out for a reduction
+    grouped by the configuration ``o`` of its first parents, ``n_groups`` of them, ``u = o · E +
+    e``: slot ``(z · E + e) · G + o`` holds the candidate of slot ``z · M + o · E + e``, so
+    :func:`~hybrid_aif.distributions.mode_mixture.reduce_mode_mixture` with ``group_parents``
+    groups the candidates by ``o``. Unchanged when the first parents are all of them. Unbatched."""
+    m = grown.num_configurations
+    e = m // n_groups
+    if e == 1:
+        return grown
+    k = grown.num_components // m
+    perm = (
+        np.arange(k)[:, None, None] * m
+        + np.arange(n_groups)[None, None, :] * e
+        + np.arange(e)[None, :, None]
+    ).reshape(-1)
+    return ModeMixtureGaussian(
+        log_weights=grown.log_weights[perm],
+        means=grown.means[perm],
+        chols=grown.chols[perm],
+        mode_log_probs=grown.mode_log_probs[perm],
+        parent_sizes=grown.parent_sizes,
+        banked_parents=grown.banked_parents,
+    )
+
+
+def fit_mode_mixture(
+    q: ModeMixtureGaussian, k: int, surplus: int = 0, group_parents: int | None = None
+) -> ModeMixtureGaussian:
+    """The belief at exactly ``k`` components: unchanged when it has ``k`` and, without surplus,
+    is known to lie in banks over the grouping parents (``banked_parents``); otherwise each
+    (component, configuration) pair becomes a component (:func:`split_configurations`) and
+    :func:`~hybrid_aif.distributions.mode_mixture.reduce_mode_mixture` brings the pairs to ``k``,
+    grouped by the configuration of the first ``group_parents`` parents (all by default), with
+    ``surplus`` extra slots per group before its merge across groups; a group whose live pairs
+    fit its slots keeps them in pair order, dead ones after. With ``k`` a multiple of
+    the group count and no surplus every table of the result is one-hot on the grouping parents,
+    group ``g`` at slots ``g · k/G`` onwards, a group with fewer pairs than its slots padded with
+    dead ones. Batch axes broadcast through."""
+    n_group_parents = len(q.parent_sizes) if group_parents is None else group_parents
+    if q.num_components == k and (surplus > 0 or q.banked_parents >= n_group_parents):
+        return q
+    n_groups = (
+        q.num_configurations if group_parents is None else math.prod(q.parent_sizes[:group_parents])
+    )
+    per = max(1, -(-k // n_groups)) + surplus
+
+    def one(belief: ModeMixtureGaussian) -> ModeMixtureGaussian:
+        grown = group_leading(split_configurations(belief), n_groups)
+        return reduce_mode_mixture(
+            grown,
+            k,
+            per_configuration=per,
+            group_parents=group_parents,
+            in_order=True,
+            grow_layout=True,
+        )[0]
+
+    core = one
+    for _ in q.batch_shape:
+        core = jax.vmap(core)
+    return core(q)
+
+
 def grow_mode_mixture_switching(
     q: ModeMixtureGaussian,
     H: Array,
@@ -158,9 +351,12 @@ def grow_mode_mixture_switching(
     ``H`` ``(P, d_obs, d)``, ``c`` ``(P, d_obs)`` and ``R_chol`` ``(P, d_obs, d_obs)`` are the
     modality's ``P`` models, and ``mode_of`` ``(M,)``, static, the model each configuration
     reads (a modality reading some of the parents, or a parent appended by
-    :func:`extend_mode_mixture`). Each (component ``z``, configuration ``c``) pair becomes
-    component ``z · M + c`` with weight ``q(z) q(c | z) N(y; H_j μ_z + c_j, S_zj)``, ``j =
-    mode_of[c]``, the Kalman posterior under model ``j``, and the one-hot table at ``c``. Returns
+    :func:`extend_mode_mixture`). They may instead lead with the component axis,
+    ``(K, P, ...)``, one model per (component, mode) pair (a neural modality linearised at each
+    component's mean; its noise may be a :class:`~hybrid_aif.inference.linear_gaussian.
+    DiagonalNoise`). Each (component ``z``, configuration ``c``) pair becomes component
+    ``z · M + c`` with weight ``q(z) q(c | z) N(y; H_j μ_z + c_j, S_zj)``, ``j = mode_of[c]``,
+    the Kalman posterior under model ``j``, and the one-hot table at ``c``. Returns
 
     - the grown belief, ``K · M`` components, log-weights normalised (a pair of weight zero is
       dead);
@@ -169,7 +365,7 @@ def grow_mode_mixture_switching(
       at their belief given ``j``; ``-inf`` where no configuration reading ``j`` has belief.
     """
     mode_of = np.asarray(mode_of)
-    n_conf, n_obs = q.num_configurations, H.shape[0]
+    n_conf, n_obs = q.num_configurations, c.shape[-2]
     if mode_of.shape != (n_conf,) or mode_of.min() < 0 or mode_of.max() >= n_obs:
         raise ValueError(
             f"grow_mode_mixture_switching: mode_of must map the {n_conf} configurations to the "
@@ -195,6 +391,7 @@ def grow_mode_mixture_switching(
         chols=post.chol[:, mode_of].reshape(k * n_conf, d, d),
         mode_log_probs=_one_hot_tables(k, n_conf, joint.dtype),
         parent_sizes=q.parent_sizes,
+        banked_parents=len(q.parent_sizes),
     )
     return grown, log_evidence, mode_log_evidence
 
@@ -231,6 +428,7 @@ def grow_mode_mixture_prediction(
         chols=pred.chol.reshape(k * n_conf, d, d),
         mode_log_probs=_one_hot_tables(k, n_conf, lw.dtype),
         parent_sizes=q.parent_sizes,
+        banked_parents=len(q.parent_sizes),
     )
 
 
@@ -250,4 +448,5 @@ def _with_table(log_w, means, chols, q: ModeMixtureGaussian, table=None) -> Mode
         chols=chols,
         mode_log_probs=q.mode_log_probs if table is None else table,
         parent_sizes=q.parent_sizes,
+        banked_parents=q.banked_parents,
     )

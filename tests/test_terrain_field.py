@@ -409,7 +409,7 @@ def test_a_registered_estimator_reading_the_previous_step_gets_the_belief_not_th
 
     def prepare(st):
         def step(ctx):
-            seen.append(type(ctx.qs_prev[1]).__name__)
+            seen.append(type(getattr(ctx.qs_prev[1], "mixture", ctx.qs_prev[1])).__name__)
             return {"cell_prev_probe": Interval.exact(jnp.zeros(()))}
 
         return step

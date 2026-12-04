@@ -41,6 +41,7 @@ from hybrid_aif.distributions import (
     ConditionalGaussian,
     Gaussian,
     MixtureGaussian,
+    ModeMixtureGaussian,
 )
 from hybrid_aif.factors import (
     LinearGaussianObservation,
@@ -153,10 +154,13 @@ def _system(model, mixture_k, nonlinear=False, modalities=(), policy_len=1, cell
         name: Categorical.from_probs(jnp.asarray(q))
         for name, q in zip(names, model.beliefs, strict=True)
     }
-    priors["x"] = MixtureGaussian(
-        log_weights=jnp.log(jnp.asarray(model.w)),
-        means=jnp.asarray(model.mu),
-        chols=jnp.asarray(model.chol),
+    priors["x"] = ModeMixtureGaussian.from_banks(
+        MixtureGaussian(
+            log_weights=jnp.log(jnp.asarray(model.w)),
+            means=jnp.asarray(model.mu),
+            chols=jnp.asarray(model.chol),
+        ),
+        model.own_sizes,
     )
     params = SystemParams(
         likelihood={name: lik for name, _, lik in modalities},
@@ -721,15 +725,18 @@ def test_the_switching_predictive_reads_the_banks(beliefs):
     model = _one_parent(beliefs=beliefs)
     priors = {
         "a": Categorical.from_probs(jnp.asarray(beliefs)),
-        "x": MixtureGaussian(
-            log_weights=jnp.log(jnp.asarray(model.w)),
-            means=jnp.asarray(model.mu),
-            chols=jnp.asarray(model.chol),
+        "x": ModeMixtureGaussian.from_banks(
+            MixtureGaussian(
+                log_weights=jnp.log(jnp.asarray(model.w)),
+                means=jnp.asarray(model.mu),
+                chols=jnp.asarray(model.chol),
+            ),
+            (2,),
         ),
     }
     qs = (priors["a"], priors["x"])
     modes = continuous.switching_modes(qs, (1, 0), (0,))
-    assert isinstance(modes, continuous.BankedModes)
+    assert isinstance(modes, continuous.ClusterModes)
     pairs = _pairs_exact(model, (0,))
     y_model = _y_model(2)
     q_y = continuous.predictive_obs(priors["x"], y_model, modes)
@@ -761,10 +768,13 @@ def test_the_switching_predictive_with_a_parent_outside_the_own():
         Categorical.from_probs(jnp.asarray(beliefs[0])),
         Categorical.from_probs(jnp.asarray(beliefs[1])),
         Categorical.from_probs(jnp.asarray(qc)),
-        MixtureGaussian(
-            log_weights=jnp.log(jnp.asarray(model.w)),
-            means=jnp.asarray(model.mu),
-            chols=jnp.asarray(model.chol),
+        ModeMixtureGaussian.from_banks(
+            MixtureGaussian(
+                log_weights=jnp.log(jnp.asarray(model.w)),
+                means=jnp.asarray(model.mu),
+                chols=jnp.asarray(model.chol),
+            ),
+            (2, 2),
         ),
     )
     modes = continuous.switching_modes(qs, (3, 1, 2), (0, 1))
@@ -922,8 +932,11 @@ def test_a_dead_bank_predicts_finite_values_and_gradients():
     _check_prediction(model, pred, _exact_predict(model), _points(1))
 
     def loss(means):
-        x = MixtureGaussian(
-            log_weights=priors["x"].log_weights, means=means, chols=priors["x"].chols
+        x = ModeMixtureGaussian.from_banks(
+            MixtureGaussian(
+                log_weights=priors["x"].log_weights, means=means, chols=priors["x"].chols
+            ),
+            (2,),
         )
         out = system.update_empirical_prior(params, {**priors, "x": x}, {})
         modes = continuous.switching_modes((out["a"], out["x"]), (1, 0), (0,))

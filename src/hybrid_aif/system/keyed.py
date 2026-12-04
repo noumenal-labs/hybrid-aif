@@ -646,6 +646,12 @@ def detail_in(names: FaceNames, detail: Any, face: str) -> InferenceDetail:
     out["free_energy"] = detail.free_energy
     out["recognition_log_evidence"] = detail.recognition_log_evidence
     out["covered_terms"] = detail.covered_terms
+    folded = detail.folded_mass
+    if folded:
+        if not isinstance(folded, Mapping):
+            raise TypeError(f"{face} takes detail.folded_mass keyed by modality name")
+        check_mapping(names, "observations", folded, face, label="detail.folded_mass")
+        out["folded_mass"] = tuple(folded[n] for n in names.modalities)
     return InferenceDetail(**out)
 
 
@@ -657,6 +663,8 @@ def detail_out(names: FaceNames, detail: InferenceDetail) -> InferenceDetail:
     out["free_energy"] = detail.free_energy
     out["recognition_log_evidence"] = detail.recognition_log_evidence
     out["covered_terms"] = detail.covered_terms
+    if detail.folded_mass:
+        out["folded_mass"] = observations_out(names, detail.folded_mass)
     return InferenceDetail(**out)
 
 

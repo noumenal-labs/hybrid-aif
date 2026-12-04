@@ -268,7 +268,9 @@ def test_identifying_a_state_with_the_node_keeps_the_innovations():
     assert after.parent_shape == before.parent_shape
     np.testing.assert_array_equal(after.loc, before.loc)
     q, _ = cs.infer_states(cp, {"a.seen": jnp.asarray(0), "b.fix": _obs(cs)["fix"]})
-    assert all(np.isfinite(np.asarray(leaf)).all() for leaf in jax.tree.leaves(q))
+    # a zero probability is stored as a log, so -inf is a value; NaN and +inf are not
+    leaves = [np.asarray(leaf) for leaf in jax.tree.leaves(q)]
+    assert not any(np.isnan(leaf).any() or np.isposinf(leaf).any() for leaf in leaves)
 
 
 # ------------------------------------------------------ the composite driver's continuous action

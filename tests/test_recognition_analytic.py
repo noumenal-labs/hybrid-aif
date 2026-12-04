@@ -22,6 +22,7 @@ from hybrid_aif.distributions import (
     MixtureGaussian,
     MLPConditional,
     MLPPredictor,
+    ModeMixtureGaussian,
 )
 from hybrid_aif.factors import LinearGaussianObservation, LinearGaussianTransition, Recognition
 from hybrid_aif.system import System, SystemParams
@@ -41,7 +42,7 @@ X_PRIOR = MixtureGaussian(
     means=jnp.asarray([[-1.0, 0.0], [-0.6, 0.3], [0.0, -0.2], [0.3, 0.1], [0.9, 0.4], [1.3, 0.6]]),
     chols=jnp.stack([0.4 * jnp.eye(2)] * K),
 )
-PRIORS = {"terrain": TERRAIN, "x": X_PRIOR}
+PRIORS = {"terrain": TERRAIN, "x": ModeMixtureGaussian.from_banks(X_PRIOR, (M,))}
 KEY = jax.random.PRNGKey(0)
 IMG = jax.random.normal(jax.random.PRNGKey(7), (16,))
 OBS = {"cue": jnp.asarray(1), "fix": jnp.asarray([0.5, 0.2])}

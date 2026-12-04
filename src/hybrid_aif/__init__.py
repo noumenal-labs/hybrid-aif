@@ -30,6 +30,7 @@ from hybrid_aif.distributions import (
     MLPCategorical,
     MLPConditional,
     MLPPredictor,
+    ModeMixtureGaussian,
     PredictorHead,
     TruncatedGaussian,
 )
@@ -84,6 +85,7 @@ __all__ = [
     "MLPConditional",
     "MLPPredictor",
     "MixtureGaussian",
+    "ModeMixtureGaussian",
     "Parameter",
     "PredictorHead",
     "Recognition",

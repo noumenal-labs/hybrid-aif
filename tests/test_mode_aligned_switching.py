@@ -38,6 +38,7 @@ from hybrid_aif.distributions import (
     ConditionalCategorical,
     ConditionalGaussian,
     MixtureGaussian,
+    ModeMixtureGaussian,
 )
 from hybrid_aif.factors import LinearGaussianObservation, LinearGaussianTransition
 from hybrid_aif.inference.mixture_filter import condition_mixture
@@ -291,6 +292,8 @@ def _system(
     priors["x"] = MixtureGaussian(
         log_weights=jnp.log(arr(case.w)), means=arr(case.mu), chols=arr(case.chol)
     )
+    if schedule == "mode_aligned":  # the carried mixture's banks are over the own parents
+        priors["x"] = ModeMixtureGaussian.from_banks(priors["x"], own_sizes)
     params = SystemParams(
         likelihood=likelihood,
         transition=transition,
@@ -579,16 +582,13 @@ def test_a_two_dimensional_state_and_datum(reads):
 @pytest.mark.parametrize(
     "case", [FULL, _partial(0), _extra((0, 1))], ids=["full", "partial", "extra"]
 )
-def test_a_modality_read_afterwards_reads_the_banks_and_leaves_an_outside_parent_given_y(case):
-    """A non-switching modality ``z`` read after the switching ``y`` reads the factor's banks.
+def test_a_modality_read_afterwards_reads_the_joint_and_reaches_an_outside_parent(case):
+    """A non-switching modality ``z`` read after the switching ``y`` reads the factor's joint.
 
-    After ``y`` the banks hold the joint posterior over the own parents and each bank
-    ``p(x | o, y)``, and the beliefs are that joint's marginals, so the mode prior ``z`` meets is
-    the banks' joint: the own parents' posteriors, the factor posterior and the total evidence
-    are the exact two-observation joint's. A parent the factor does not switch on, read by ``y``,
-    takes no message from ``z``: its posterior is the one given ``y`` (the exact joint's would
-    also carry ``z``'s evidence). The budget leaves room for every live pair, so nothing is
-    reduced.
+    After ``y`` the factor holds the joint posterior over its state and every parent ``y`` read,
+    its own mode parents and any parent outside them, so ``z``'s evidence reaches all of them:
+    every parent's posterior, the factor posterior and the total evidence are the exact
+    two-observation joint's. The budget leaves room for every live pair, so nothing is reduced.
     """
     reads_outside = any(g not in case.own for g in case.reads)
     k = 2 * len(case.w) if reads_outside else len(case.w)
@@ -596,10 +596,11 @@ def test_a_modality_read_afterwards_reads_the_banks_and_leaves_an_outside_parent
     post, detail = system.infer_states(
         params, {"y": jnp.asarray([Y]), "z": jnp.asarray([Y2])}, priors=priors, detail=True
     )
-    first, both = _exact(case), _exact(case, second=True)
+    both = _exact(case, second=True)
     for g in range(len(case.sizes)):
-        want = both["marginals"][g] if g in case.own else first["marginals"][g]
-        np.testing.assert_allclose(np.asarray(post[NAMES[g]].probs), want, rtol=0, atol=TOL)
+        np.testing.assert_allclose(
+            np.asarray(post[NAMES[g]].probs), both["marginals"][g], rtol=0, atol=TOL
+        )
     total = float(detail.log_evidence["y"]) + float(detail.log_evidence["z"])
     np.testing.assert_allclose(total, both["log_ev"], rtol=0, atol=TOL)
     _check_x(post, both, case.n_banks)
@@ -830,7 +831,7 @@ def test_beliefs_equal_to_the_bank_marginals_keep_the_banks_correlation(read):
     if read is None:
         a = params.likelihood["y"]
         want, log_ev = condition_mixture(priors["x"], a.H, a.c, a.R_chol, jnp.asarray(case.y))
-        for got, ref in zip(jax.tree.leaves(post["x"]), jax.tree.leaves(want), strict=True):
+        for got, ref in zip(jax.tree.leaves(post["x"].mixture), jax.tree.leaves(want), strict=True):
             np.testing.assert_allclose(np.asarray(got), np.asarray(ref), rtol=0, atol=1e-12)
         np.testing.assert_allclose(float(detail.log_evidence["y"]), float(log_ev), atol=1e-12)
     _check_gradient(case)
@@ -911,7 +912,9 @@ def test_a_traced_presence_flag_selects_the_update_or_the_priors(case):
     _check(case, post, detail, _exact(case))
     absent, absent_detail = run(jnp.asarray(False))
     for name, prior in priors.items():
-        for a, b in zip(jax.tree.leaves(absent[name]), jax.tree.leaves(prior), strict=True):
+        got = absent[name].mixture if name == "x" else absent[name]
+        want = prior.mixture if name == "x" else prior
+        for a, b in zip(jax.tree.leaves(got), jax.tree.leaves(want), strict=True):
             np.testing.assert_array_equal(np.asarray(a), np.asarray(b))
     assert float(absent_detail.log_evidence["y"]) == 0.0
 

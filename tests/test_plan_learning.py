@@ -44,6 +44,7 @@ from hybrid_aif.distributions import (
     ConditionalGaussian,
     Gaussian,
     MixtureGaussian,
+    ModeMixtureGaussian,
 )
 from hybrid_aif.factors import LinearGaussianObservation, LinearGaussianTransition, Parameter
 from hybrid_aif.inference.mixture_rollout import propagate
@@ -240,6 +241,8 @@ def _frozen_step(mixture, grid=GRID, schedule="mode_aligned"):
     system, params = _rover(_field(), grid, schedule=schedule)
     #  under "mode_aligned" a component's slot is its terrain level, so the terrain belief is
     #  the mixture's weights
+    if schedule == "mode_aligned":
+        mixture = ModeMixtureGaussian.from_banks(mixture, (3,))
     beliefs = {"terrain": Categorical(logits=mixture.log_weights), "x": mixture}
     ctx = system.planner_context(params, beliefs)
     return ctx.transition_fn(ctx.init_beliefs, STAY), params
@@ -270,7 +273,9 @@ def test_components_in_different_cells_grow_with_their_own_terrain_beliefs(sched
     np.testing.assert_allclose(np.asarray(new[0].probs), w @ q, rtol=1e-5)
     #  the switching factor grew with the weights w_i q_i[j], not w_i q[j]
     want = _grow(mixture, jnp.log(jnp.asarray(q)), params, schedule)
-    for got, ref in zip(jax.tree.leaves(new[1]), jax.tree.leaves(want), strict=True):
+    for got, ref in zip(
+        jax.tree.leaves(getattr(new[1], "mixture", new[1])), jax.tree.leaves(want), strict=True
+    ):
         np.testing.assert_allclose(np.asarray(got), np.asarray(ref), rtol=1e-5, atol=1e-6)
     mean_field = _grow(mixture, jnp.log(jnp.asarray(w @ q)), params, schedule)
     assert not np.allclose(np.asarray(new[1].means), np.asarray(mean_field.means), atol=1e-3)
@@ -283,7 +288,9 @@ def test_components_in_one_cell_reproduce_the_mean_field_step():
     q = table @ cell_mass(mixture, GRID)
     want = _grow(mixture, jnp.log(q), params, "mode_aligned")
     np.testing.assert_allclose(np.asarray(new[0].probs), np.asarray(q), rtol=1e-5)
-    for got, ref in zip(jax.tree.leaves(new[1]), jax.tree.leaves(want), strict=True):
+    for got, ref in zip(
+        jax.tree.leaves(getattr(new[1], "mixture", new[1])), jax.tree.leaves(want), strict=True
+    ):
         np.testing.assert_allclose(np.asarray(got), np.asarray(ref), rtol=1e-5, atol=1e-6)
 
 

@@ -569,6 +569,7 @@ def _context_without_control_risk(
             system.mixture_schedule,
             table=system._table,
             space=space,
+            mixture_surplus=system.mixture_surplus,
             conditioners=conditioners,
             present=present_mask,
             sensed=sensed,
@@ -621,7 +622,8 @@ def _context_without_control_risk(
             beliefs,
             families,
             system.mixture_k,
-            _hybrid.bank_parents(system._B, families, system.mixture_schedule),
+            _hybrid.mode_cluster_parents(system._B, families, system.mixture_schedule),
+            system.mixture_surplus,
         )
         if system.planning_belief == "posterior":
             init_beliefs = _hybrid.pair_beliefs(init_beliefs, families, conditioners)

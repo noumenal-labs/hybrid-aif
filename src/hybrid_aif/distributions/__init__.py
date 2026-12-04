@@ -17,6 +17,7 @@ from hybrid_aif.distributions.joint import JointCategorical
 from hybrid_aif.distributions.learnable import Learnable
 from hybrid_aif.distributions.matrix_normal import MatrixNormal
 from hybrid_aif.distributions.mixture import LowRankMixture, MixtureGaussian
+from hybrid_aif.distributions.mode_mixture import ModeMixtureGaussian, reduce_mode_mixture
 from hybrid_aif.distributions.neural import (
     GRUCell,
     LearnedVector,
@@ -50,6 +51,8 @@ __all__ = [
     "MLPPredictor",
     "MatrixNormal",
     "MixtureGaussian",
+    "ModeMixtureGaussian",
     "PredictorHead",
     "TruncatedGaussian",
+    "reduce_mode_mixture",
 ]

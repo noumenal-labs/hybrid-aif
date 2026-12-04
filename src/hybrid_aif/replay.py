@@ -327,7 +327,8 @@ def replay(
             start,
             families,
             system.mixture_k,
-            _hybrid.bank_parents(system._B, families, system.mixture_schedule),
+            _hybrid.mode_cluster_parents(system._B, families, system.mixture_schedule),
+            system.mixture_surplus,
         )
     plan_keys = None if key is None else jax.random.split(key, T)
     out = _replay_core(

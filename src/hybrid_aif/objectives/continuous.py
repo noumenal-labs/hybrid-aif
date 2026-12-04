@@ -39,23 +39,21 @@ from hybrid_aif.distributions import (
     MixtureGaussian,
 )
 from hybrid_aif.distributions.conditional import LevelWeightedGaussian
+from hybrid_aif.distributions.mode_mixture import ModeMixtureGaussian
 from hybrid_aif.factors import (
     LinearGaussianObservation,
     LinearGaussianObservationMNIW,
     lg_point,
 )
 from hybrid_aif.inference.linear_gaussian import DiagonalNoise
-from hybrid_aif.inference.mixture_filter import (
-    _joint_log_probs,
-    _logsumexp,
-    bank_pair_log_weights,
-)
+from hybrid_aif.inference.mixture_filter import _joint_log_probs, _logsumexp
+from hybrid_aif.inference.mode_mixture import absorb_parent_beliefs, pair_log_weights
 from hybrid_aif.interval import Interval
 from hybrid_aif.objectives.base import INFOGAIN, TermTree
 from hybrid_aif.objectives.discrete import _block_names, _check_mask, _full, risk, terminal_risk
 
 __all__ = [
-    "BankedModes",
+    "ClusterModes",
     "ComponentHead",
     "DiagonalNoiseObservation",
     "ambiguity",
@@ -669,16 +667,18 @@ def _flatten_modes(arr: Array, m: int, event_ndims: int) -> Array:
     return arr.reshape((m,) + event)
 
 
-class BankedModes(eqx.Module):
-    """A switching modality's mode parents read on a mixture-carried factor whose components lie
-    in mode-owned banks (``mixture_schedule="mode_aligned"``, the factor's own mode parents ``O``):
+class ClusterModes(eqx.Module):
+    """A switching modality's mode parents read on a cluster factor (a
+    :class:`~hybrid_aif.distributions.ModeMixtureGaussian` over its state and the joint
+    configuration of its own mode parents ``O``, ``mixture_schedule="mode_aligned"``):
     ``beliefs`` are the parents' beliefs in ``A_deps`` order, ``log_pairs`` the ``(K, M)``
     normalised log-weight of each (component, joint configuration) pair
-    (:func:`~hybrid_aif.inference.mixture_filter.bank_pair_log_weights`), zero mass where the
-    component's bank and the configuration disagree on a parent both read, and ``own`` marks the
-    parents among ``O``. The readers of this module take it in place of the tuple of beliefs and
-    weigh the pairs by ``log_pairs`` instead of the product of the component weights and the
-    beliefs. Built by :func:`switching_modes`."""
+    (:func:`~hybrid_aif.inference.mode_mixture.pair_log_weights`), ``q(z)`` times the component's
+    table mass on the configurations that agree with the pair on the parents in ``O``, times the
+    beliefs of the parents outside ``O``, and ``own`` marks the parents among ``O``. The readers of
+    this module take it in place of the tuple of beliefs and weigh the pairs by ``log_pairs``
+    instead of the product of the component weights and the beliefs. Built by
+    :func:`switching_modes`."""
 
     beliefs: tuple[Categorical, ...]
     log_pairs: Array
@@ -687,37 +687,36 @@ class BankedModes(eqx.Module):
 
 def switching_modes(
     qs: tuple, deps: tuple[int, ...], own: tuple[int, ...] = ()
-) -> tuple[Categorical, ...] | BankedModes:
+) -> tuple[Categorical, ...] | ClusterModes:
     """The mode parents of an LG modality with dependencies ``deps`` (``A_deps`` order: the
     observed factor, then its categorical parents), read from the beliefs ``qs``: their beliefs,
-    or, where the observed factor's mixture lies in banks over its own mode parents ``own`` (empty:
-    it carries none) and its component count is a multiple of their configuration count, a
-    :class:`BankedModes`. Empty for a modality that does not switch."""
+    or, where the observed factor is a cluster over its own mode parents ``own`` (empty: it is
+    not; :func:`~hybrid_aif.objectives.hybrid.mode_cluster_parents`) held as a
+    :class:`~hybrid_aif.distributions.ModeMixtureGaussian`, a :class:`ClusterModes` read from the
+    cluster brought up to date with the own parents' beliefs
+    (:func:`~hybrid_aif.inference.mode_mixture.absorb_parent_beliefs`). A plain mixture is
+    independent of the modes and reads the beliefs. Empty for a modality that does not
+    switch."""
     f, parents = deps[0], tuple(deps[1:])
     beliefs = tuple(qs[g] for g in parents)
     q = qs[f]
-    if not parents or not own or not isinstance(q, MixtureGaussian):
+    if not parents or not own or not isinstance(q, ModeMixtureGaussian):
         return beliefs
-    if q.num_components % math.prod(qs[g].probs.shape[-1] for g in own):
-        return beliefs
-    union = tuple(own) + tuple(g for g in parents if g not in own)
-    log_pairs = bank_pair_log_weights(
-        q.log_weights,
-        tuple(qs[g] for g in union),
-        len(own),
-        tuple(union.index(g) for g in parents),
+    q, _ = absorb_parent_beliefs(q, tuple(range(len(own))), tuple(qs[g].log_probs for g in own))
+    log_pairs = pair_log_weights(
+        q, tuple(own.index(g) if g in own else qs[g].log_probs for g in parents)
     )
-    return BankedModes(beliefs, log_pairs, tuple(g in own for g in parents))
+    return ClusterModes(beliefs, log_pairs, tuple(g in own for g in parents))
 
 
 def _parents_of(mode_beliefs) -> tuple[Categorical, ...]:
-    """The parents' beliefs of a mode argument (a tuple of beliefs or a :class:`BankedModes`)."""
-    return mode_beliefs.beliefs if isinstance(mode_beliefs, BankedModes) else tuple(mode_beliefs)
+    """The parents' beliefs of a mode argument (a tuple of beliefs or a :class:`ClusterModes`)."""
+    return mode_beliefs.beliefs if isinstance(mode_beliefs, ClusterModes) else tuple(mode_beliefs)
 
 
 def _pairs_of(mode_beliefs) -> Array | None:
-    """The ``(K, M)`` pair log-weights of a :class:`BankedModes`, else ``None``."""
-    return mode_beliefs.log_pairs if isinstance(mode_beliefs, BankedModes) else None
+    """The ``(K, M)`` pair log-weights of a :class:`ClusterModes`, else ``None``."""
+    return mode_beliefs.log_pairs if isinstance(mode_beliefs, ClusterModes) else None
 
 
 def _predictive_obs_switching(
@@ -734,7 +733,7 @@ def _predictive_obs_switching(
     Each ``(component k, mode j)`` gives ``N(H_j mu_k + c_j, H_j Sigma_k H_j^T +
     R_j)`` with weight ``w_k · q(mode=j)``; ``mode_logq`` is the joint mode
     log-belief ``(..., M)``. ``log_pairs`` ``(K, M)``, when given, replaces those weights by the
-    pairs' own (a mixture in mode-owned banks, :class:`BankedModes`). Component-major layout
+    pairs' own (a mixture in mode-owned banks, :class:`ClusterModes`). Component-major layout
     (slot ``k*M + j``). With ``per_component`` the arrays already lead with ``(K, M)`` (a
     :class:`ComponentHead`).
     """
@@ -769,14 +768,14 @@ def _predictive_obs_switching(
 def predictive_obs(
     q: Gaussian | MixtureGaussian,
     model: LinearGaussianObservation,
-    mode_beliefs: tuple[Categorical, ...] | BankedModes = (),
+    mode_beliefs: tuple[Categorical, ...] | ClusterModes = (),
 ) -> MixtureGaussian:
     """``q(o)``: the belief pushed forward through a (possibly switching) LG head.
 
     Returns a ``K·M``-component mixture: one component per belief component, times
     one per joint mode configuration (flattened row-major) of ``mode_beliefs``, the
     modality's discrete parent beliefs in declaration order (empty when it does not
-    switch), or a :class:`BankedModes`, whose pair weights the components and configurations
+    switch), or a :class:`ClusterModes`, whose pair weights the components and configurations
     take. A :class:`Gaussian` belief is the ``K=1`` case. A :class:`ComponentHead` carries a
     head per component and mode configuration.
     """
@@ -796,7 +795,7 @@ def predictive_obs(
 def predictive_entropy(
     q: Gaussian | MixtureGaussian,
     model: LinearGaussianObservation,
-    mode_beliefs: tuple[Categorical, ...] | BankedModes = (),
+    mode_beliefs: tuple[Categorical, ...] | ClusterModes = (),
 ) -> Interval:
     """``H[q(y)]`` of an LG channel's predictive (:func:`predictive_obs`): exact on a Gaussian
     belief through a non-switching channel, whose predictive is the one Gaussian ``N(H μ + c,
@@ -837,7 +836,7 @@ def _component_means(q: Gaussian | MixtureGaussian) -> tuple[Array, Array]:
 
 def conditional_obs_entropy(
     model: LinearGaussianObservation,
-    mode_beliefs: tuple[Categorical, ...] | BankedModes = (),
+    mode_beliefs: tuple[Categorical, ...] | ClusterModes = (),
     q: Gaussian | MixtureGaussian | None = None,
 ) -> Array:
     """``E_q[H[y | x, mode]]`` for an LG channel: exact, and constant in ``x`` for a point or
@@ -850,7 +849,7 @@ def conditional_obs_entropy(
     belief ``q``'s component means and averaged under its weights, the extended filter's
     convention, so ``q`` is required then. For a :class:`ComponentHead` the noise is averaged
     under the belief's component weights and the mode beliefs, ``q`` required. A
-    :class:`BankedModes` weighs each (component, configuration) pair by its pair weight, so the
+    :class:`ClusterModes` weighs each (component, configuration) pair by its pair weight, so the
     mode average is under the configurations' marginal of the pairs.
     """
     parents, pairs = _parents_of(mode_beliefs), _pairs_of(mode_beliefs)
@@ -1007,7 +1006,7 @@ def _dependent_noise_bracket(R_chol: Array, log_q_u: Array) -> Interval:
 def selected_obs_entropy(
     q: Gaussian | MixtureGaussian,
     model: LinearGaussianObservation,
-    mode_beliefs: tuple[Categorical, ...] | BankedModes = (),
+    mode_beliefs: tuple[Categorical, ...] | ClusterModes = (),
     selected: tuple[bool, ...] | None = None,
 ) -> Interval:
     """``E_q[H[y | S]]`` for an LG channel, ``S`` the selected members of its dependency set.
@@ -1025,8 +1024,8 @@ def selected_obs_entropy(
     - factor unselected: ``Σ_s q(s) H[q(y | s)]`` over the selected mode configurations, each
       conditional predictive a mixture over the factor's components and the unselected modes.
 
-    A :class:`BankedModes` weighs the (component, configuration) pairs by its pair weights: ``q(s)``
-    is their marginal, and given ``s`` the components and the unselected modes take their
+    A :class:`ClusterModes` weighs the (component, configuration) pairs by its pair weights:
+    ``q(s)`` is their marginal, and given ``s`` the components and the unselected modes take their
     conditional. Where an unselected mode is among the factor's own mode parents it depends on
     ``x`` given ``s``, and with the factor selected the leaf is the guaranteed bracket
     ``[E H[y | x, mode], that + H(q(u | s))]``.
@@ -1143,7 +1142,7 @@ def lowrank_capable(model: object, mode_beliefs: tuple) -> bool:
 def lowrank_utility(
     q: Gaussian | MixtureGaussian,
     model: ComponentHead | DiagonalNoiseObservation,
-    mode_beliefs: tuple[Categorical, ...] | BankedModes,
+    mode_beliefs: tuple[Categorical, ...] | ClusterModes,
     target: Distribution,
 ) -> Interval:
     """``E_q(o)[log C(o)]`` of a diagonal Gaussian preference (or a diagonal level-weighted one)
@@ -1225,7 +1224,7 @@ def lg_utility(
 
 def lg_ambiguity(
     models: tuple[LinearGaussianObservation, ...],
-    mode_beliefs: tuple[tuple[Categorical, ...] | BankedModes, ...],
+    mode_beliefs: tuple[tuple[Categorical, ...] | ClusterModes, ...],
     block_names: tuple[str, ...] | None = None,
     q_blocks: tuple[Gaussian | MixtureGaussian, ...] | None = None,
     selected: tuple[tuple[bool, ...] | None, ...] | None = None,
@@ -1265,7 +1264,7 @@ def state_info_gain(
     q_blocks: tuple[Gaussian | MixtureGaussian, ...],
     models: tuple[LinearGaussianObservation, ...],
     block_names: tuple[str, ...] | None = None,
-    mode_beliefs: tuple[tuple[Categorical, ...] | BankedModes, ...] | None = None,
+    mode_beliefs: tuple[tuple[Categorical, ...] | ClusterModes, ...] | None = None,
     selected: tuple[tuple[bool, ...] | None, ...] | None = None,
     dims: tuple[tuple[int, ...] | None, ...] | None = None,
 ) -> TermTree:

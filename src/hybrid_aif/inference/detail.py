@@ -31,15 +31,17 @@ class InferenceDetail(eqx.Module):
     #: Per modality, a ``MixtureGaussian`` or ``None``. For a switching linear-Gaussian modality:
     #: the grown ``K·M`` mixture before padding and reduction, its components pairing a mode
     #: configuration with a prior component: the mode-conditional posterior the reduced belief no
-    #: longer carries. On a mixture whose banks are the factor's own mode parents
-    #: (``mode_aligned``), a pair whose bank and mode disagree on a parent both read is dead.
+    #: longer carries. On a mixture factor held jointly with its own mode parents (a
+    #: :class:`~hybrid_aif.distributions.ModeMixtureGaussian`, ``mode_aligned``) the pair of
+    #: component ``z`` and modality configuration ``j`` weighs the joint posterior of ``z`` and the
+    #: table's configurations that read ``j``, a pair the component's table rules out dead.
     pre_reduce: PerNode
     #: Per modality, an array or ``None``. For a switching linear-Gaussian modality: the
     #: integrated log-evidence per mode configuration (the boundary message read before
-    #: reduction); on a mixture whose banks are the factor's own mode parents, ``log p(y | j)``
-    #: read from the banks, the own parents the modality does not read marginalised at their
-    #: beliefs. For a non-switching linear-Gaussian modality on a mode-aligned mixture: the
-    #: per-component observation log-likelihoods that formed the mode message.
+    #: reduction); on a mixture factor held jointly with its own mode parents, ``log p(y | j)``
+    #: under the joint, the parents the modality does not read at their joint belief given the
+    #: ones it reads. For a non-switching linear-Gaussian modality on such a factor: the
+    #: per-component observation log-likelihoods.
     mode_log_evidence: PerNode
     #: Per modality, an array or ``None``. For any linear-Gaussian modality: the integrated
     #: ``log p(y)`` under the beliefs the tick holds before this modality's message (after the
@@ -77,3 +79,12 @@ class InferenceDetail(eqx.Module):
     #: (the negative of an expected log-likelihood), so it adds to ``free_energy`` where an
     #: evidence term subtracts.
     covered_terms: Mapping[str, Array] = eqx.field(default_factory=dict)
+    #: Per modality, a 0-d array or ``None``: for a switching linear-Gaussian modality on a
+    #: mixture factor held jointly with its own mode parents (a
+    #: :class:`~hybrid_aif.distributions.ModeMixtureGaussian`) known to lie in banks over them,
+    #: the normalised mass the reduction after its grow found past a configuration's live
+    #: capacity and folded into a kept component instead of merging by Runnalls
+    #: (:func:`~hybrid_aif.distributions.mode_mixture.reduce_mode_mixture`'s ``live_cap``):
+    #: zero whenever the belief lies in banks as recorded. Empty (``()``, or ``{}`` keyed) where
+    #: no modality has one.
+    folded_mass: PerNode = ()

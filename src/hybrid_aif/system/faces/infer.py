@@ -6,35 +6,74 @@ from collections.abc import Mapping
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 from jax import Array
 
 from hybrid_aif.distributions import Categorical, MixtureGaussian, MLPConditional
+from hybrid_aif.distributions.mode_mixture import ModeMixtureGaussian, reduce_mode_mixture
 from hybrid_aif.dtypes import tree_float_dtype
 from hybrid_aif.factors import LGObservation, TabularObservation
 from hybrid_aif.inference import amortized as _amortized
 from hybrid_aif.inference import emission as _emission
 from hybrid_aif.inference import sample as _sample
 from hybrid_aif.inference.detail import InferenceDetail
-from hybrid_aif.inference.discrete import SUPPORT_FLOOR, fpi_support, mean_field_free_energy
+from hybrid_aif.inference.discrete import (
+    LOG_ZERO,
+    SUPPORT_FLOOR,
+    _as_log_likelihood,
+    _observed_log_likelihood,
+    fpi_support,
+    mean_field_free_energy,
+)
 from hybrid_aif.inference.linear_gaussian import condition
 from hybrid_aif.inference.linearise import linear_model
 from hybrid_aif.inference.mixture_filter import (
+    _log_matmul,
     _per_mode,
-    bank_aligned_posterior,
-    bank_evidence_message,
-    bank_pair_weights,
-    bank_prior_log_weights,
-    bank_switching_message,
     condition_mixture_components,
     condition_mixture_switching_components,
-    fit_banks,
     switching_mode_message,
+)
+from hybrid_aif.inference.mode_mixture import (
+    absorb_parent_beliefs,
+    condition_mode_mixture_discrete,
+    configuration_map,
+    extend_mode_mixture,
+    fit_mode_mixture,
+    group_leading,
+    grow_mode_mixture_switching,
+    mode_joint_log_probs,
+    mode_marginals,
+    pair_log_weights,
+    sum_out_parent,
 )
 from hybrid_aif.objectives import continuous as _continuous
 from hybrid_aif.objectives import hybrid as _hybrid
 from hybrid_aif.objectives.discrete import expected_states
 from hybrid_aif.system import keyed, validation
 from hybrid_aif.system.core import Belief, SystemParams
+
+
+def _same_banks(u, p):
+    """Two branches of a selection, mode-joint beliefs recording the lesser of their two
+    ``banked_parents`` (the claim both support), so the branches share one form."""
+    if not (isinstance(u, ModeMixtureGaussian) and isinstance(p, ModeMixtureGaussian)):
+        return u, p
+    n = min(u.banked_parents, p.banked_parents)
+
+    def at(q):
+        if q.banked_parents == n:
+            return q
+        return ModeMixtureGaussian(
+            log_weights=q.log_weights,
+            means=q.means,
+            chols=q.chols,
+            mode_log_probs=q.mode_log_probs,
+            parent_sizes=q.parent_sizes,
+            banked_parents=n,
+        )
+
+    return at(u), at(p)
 
 
 def _present_select(present, updated: list, previous: list | None, log_ev):
@@ -48,7 +87,7 @@ def _present_select(present, updated: list, previous: list | None, log_ev):
     if present is True:
         return updated, log_ev
     kept = [
-        u if u is p else _hybrid.where_tree(present, u, p)
+        u if u is p else _hybrid.where_tree(present, *_same_banks(u, p))
         for u, p in zip(updated, previous, strict=True)
     ]
     return kept, jnp.where(present, log_ev, jnp.zeros_like(log_ev))
@@ -228,27 +267,25 @@ def _observation_model(system, a, m: int, q, out, priors, families, s: int, pres
     return H[:, None], c[:, None], R[:, None], ()
 
 
-def _joint_weights(system, q, out, axes: tuple[int, ...], f: int) -> Array:
+def _joint_weights(system, q, out, axes: tuple[int, ...], f: int, families) -> Array:
     """The ``(K, M)`` weight of each (component, mode configuration) pair under the belief.
 
-    A Gaussian weighs one. A mixture's components weigh by their weights; where the factor's
-    own mode parents own its slots (mode-aligned banks), a pair weighs only when the component's
-    bank and the configuration agree on the parents both read, the configuration's parents
+    A Gaussian weighs one. A mixture's components weigh by their weights; on a factor held
+    jointly with its own mode parents (a :class:`~hybrid_aif.distributions.ModeMixtureGaussian`
+    over them, ``out``'s beliefs agreeing with it) a pair weighs the component's table mass on
+    the configurations that agree with it on the parents both read, the configuration's parents
     outside the factor's own weighing by their beliefs (:func:`~hybrid_aif.inference.
-    mixture_filter.bank_pair_weights`); otherwise the configurations weigh by the mode beliefs.
+    mode_mixture.pair_log_weights`); otherwise the configurations weigh by the mode beliefs.
     """
     if not isinstance(q, MixtureGaussian):
         return jnp.ones((1, 1), q.loc.dtype)
     w = jax.nn.softmax(q.log_weights, axis=-1)
     if not axes:
         return w[:, None]
-    own = tuple(g for g in system._B[f] if g < len(out) and isinstance(out[g], Categorical))
-    k = w.shape[-1]
-    n_banks = math.prod(out[g].probs.shape[-1] for g in own)
-    if own and system.mixture_schedule == "mode_aligned" and k % n_banks == 0:
-        union = own + tuple(g for g in axes if g not in own)
-        return bank_pair_weights(
-            w, tuple(out[g] for g in union), len(own), tuple(union.index(g) for g in axes)
+    own = _hybrid.mode_cluster_parents(system._B, families, system.mixture_schedule)[f]
+    if own and isinstance(q, ModeMixtureGaussian):
+        return jnp.exp(
+            pair_log_weights(q, tuple(own.index(g) if g in own else out[g].log_probs for g in axes))
         )
     q_modes = jax.nn.softmax(_hybrid._mode_log_weights(tuple(out[g] for g in axes)), axis=-1)
     return w[:, None] * q_modes[None, :]
@@ -263,6 +300,32 @@ def _neural_table(a: MLPConditional, y: Array, deps: tuple[int, ...], sizes: tup
         return a.log_prob(y, tuple(jax.nn.one_hot(cfg[i], n) for i, n in enumerate(sizes)))
 
     return jax.vmap(one)(grid).reshape(sizes)
+
+
+def _discrete_evidence(system, params, m: int, y, priors, s: int):
+    """Modality ``m``'s observed log-likelihood over its categorical parents (one axis each, in
+    ``A_deps`` order), tempered as the mean-field sweep tempers it (``LOG_ZERO``), and for a
+    tabular modality, per parent, ``max_l min(log prior(l), max over the other parents of the
+    log-likelihood at l)``, the value the sweep's support check compares with the floor (a
+    density, an emission's or a neural table's, has every level in its support: ``None``)."""
+    a = params.likelihood[m]
+    deps = system._engine_A_deps[m]
+    shape = tuple(priors[g].probs.shape[-1] for g in deps)
+    if isinstance(a, TabularObservation):
+        t = _observed_log_likelihood(_as_log_likelihood(a), jnp.asarray(y))
+        n = len(deps)
+        support = []
+        for i, g in enumerate(deps):
+            others = tuple(j for j in range(n) if j != i)
+            best = jnp.max(t, axis=others) if others else t
+            log_prior = jnp.maximum(priors[g].log_probs, LOG_ZERO)
+            support.append(jnp.max(jnp.minimum(log_prior, best)))
+        return t, tuple(support)
+    if _emission.is_emission(a):
+        t = _emission.emission_log_likelihood(a, y, shape)[0]
+    else:
+        t = _neural_table(a, jnp.asarray(y), deps, shape)
+    return jnp.maximum(t, LOG_ZERO), None
 
 
 def expected_nll(system, a, m: int, y: Array, out, priors, families, s: int, present=True) -> Array:
@@ -295,25 +358,261 @@ def expected_nll(system, a, m: int, y: Array, out, priors, families, s: int, pre
     H, c, R, axes = _observation_model(system, a, m, q, out, priors, families, s, present)
     locs, chols = _belief_components(q)
     return _amortized.expected_gaussian_nll(
-        locs, chols, H, c, R, y, _joint_weights(system, q, out, axes, f)
+        locs, chols, H, c, R, y, _joint_weights(system, q, out, axes, f, families)
     )
 
 
-def _condition_mixture(system, out: list, f: int, H, c, R_chol, y, who: str, families):
-    """Condition the mode-aligned mixture factor ``f`` of ``out`` on ``y = H x + c + eps``.
+class _Clusters:
+    """The tick's cluster factors (:func:`~hybrid_aif.objectives.hybrid.mode_cluster_parents`)
+    and the messages between each cluster and its parents' beliefs.
+
+    A cluster factor ``f`` holds a :class:`~hybrid_aif.distributions.ModeMixtureGaussian` over
+    its state and the joint configuration of the parents in its table: its own mode parents, then
+    any parent outside them a switching modality appended during the tick. Each parent ``g`` keeps
+    its categorical belief ``out[g]``, which other updates read and write. Before an update the
+    cluster absorbs its parents' beliefs (:meth:`begin`: at its first update of the tick every own
+    parent's, later the ones that moved since); after it, every parent in the table takes the
+    cluster's marginal (:meth:`publish`). Movement is counted per categorical factor in Python, so
+    the bookkeeping is static under ``jit``; a movement under a presence flag known only at run
+    time is recorded with its flag, and a later absorption of it applies where the flag is set.
+    At the end of the tick :meth:`close` brings every cluster up to date with the beliefs that
+    moved after its last update and sums the appended parents out.
+    """
+
+    def __init__(self, system, families, out: list):
+        own = _hybrid.mode_cluster_parents(system._B, families, system.mixture_schedule)
+        self.own = {f: o for f, o in enumerate(own) if o}
+        self.parents = {f: list(o) for f, o in self.own.items()}
+        self.version: dict[int, int] = {}
+        # per factor, the presence flag of each movement (None: unconditional), by version
+        self.flags: dict[int, dict[int, object]] = {}
+        self.synced = {f: {g: 0 for g in o} for f, o in self.own.items()}
+        self.updated: set[int] = set()
+        self.rounds = system.num_iters
+        for f, o in self.own.items():
+            # a mode-joint prior is used as it is; a plain one enters in the form the library
+            # carries (canonical_cluster), as it does in planning and replay
+            if isinstance(out[f], ModeMixtureGaussian):
+                out[f] = _hybrid.as_mode_cluster(out[f], tuple(out[g] for g in o))
+            else:
+                out[f] = _hybrid.canonical_cluster(
+                    out[f], tuple(out[g] for g in o), system.mixture_k, system.mixture_surplus
+                )
+
+    def __contains__(self, f: int) -> bool:
+        return f in self.own
+
+    def moved(self, *gs: int, flag=None) -> None:
+        """Record that the beliefs of ``gs`` were written, where ``flag`` (a run-time presence
+        flag, or ``None``: always) is set."""
+        for g in gs:
+            self.version[g] = self.version.get(g, 0) + 1
+            self.flags.setdefault(g, {})[self.version[g]] = flag
+
+    def _stale(self, f: int) -> tuple[int, ...]:
+        synced = self.synced[f]
+        return tuple(
+            p for p, g in enumerate(self.parents[f]) if synced[g] != self.version.get(g, 0)
+        )
+
+    def _absorb(self, out: list, f: int, positions: tuple[int, ...], always=()):
+        """Absorb the beliefs at ``positions``: unconditionally for those in ``always`` or
+        moved unconditionally, else where a flag of their movements since the last sync is set.
+        Returns the log normaliser and the condition (``None``: unconditional)."""
+        dtype = out[f].mode_log_probs.dtype
+        if not positions:
+            return jnp.zeros((), dtype), None
+        flags = []
+        for p in positions:
+            g = self.parents[f][p]
+            since = [flag for v, flag in self.flags.get(g, {}).items() if v > self.synced[f][g]]
+            flags.extend([None] if p in always or not since else since)
+        updated, log_norm = absorb_parent_beliefs(
+            out[f], positions, tuple(out[self.parents[f][p]].log_probs for p in positions)
+        )
+        if any(flag is None for flag in flags):
+            out[f] = updated
+            return log_norm, None
+        moved = jnp.any(jnp.stack(flags))
+        out[f] = _hybrid.where_tree(moved, updated, out[f])
+        return jnp.where(moved, log_norm, jnp.zeros_like(log_norm)), moved
+
+    def begin(self, out: list, f: int) -> tuple[Array, tuple[int, ...]]:
+        """Bring cluster ``f`` up to date with its parents' beliefs before an update; returns
+        the log normaliser of the message and the absorbed positions."""
+        stale = self._stale(f)
+        first = () if f in self.updated else tuple(range(len(self.own[f])))
+        stale = tuple(sorted({*first, *stale}))
+        return self._absorb(out, f, stale, always=first)[0], stale
+
+    def extend(self, out: list, f: int, gs: tuple[int, ...]) -> None:
+        """Append to ``f``'s table the parents of ``gs`` it does not hold, independent at their
+        beliefs; they stay until :meth:`close`."""
+        for g in gs:
+            if g in self.parents[f]:
+                continue
+            out[f] = extend_mode_mixture(out[f], out[g].log_probs)
+            self.parents[f].append(g)
+            self.synced[f][g] = self.version.get(g, 0)
+
+    def publish(self, out: list, f: int, present=True) -> None:
+        """Every parent in ``f``'s table takes the cluster's marginal. ``present`` is the
+        update's presence flag: one known only at run time may keep the cluster and the beliefs
+        as they were, so the movements are recorded under it and the sync state is left as it
+        was."""
+        marginals = mode_marginals(out[f])
+        traced = present is not True
+        before = dict(self.synced[f])
+        for g, belief in zip(self.parents[f], marginals, strict=True):
+            out[g] = belief
+            self.moved(g, flag=present if traced else None)
+        if traced:
+            self.synced[f] = before
+            return
+        self.synced[f] = {g: self.version[g] for g in self.parents[f]}
+        self.updated.add(f)
+
+    def close(self, out: list) -> list[Array]:
+        """The end of the tick: bring every cluster and its parents' beliefs into agreement, then
+        sum out the parents appended to the tables. Returns the log normalisers of the messages
+        absorbed here, which belong to the tick's evidence (the correction for what separate
+        messages to several parents of one cluster could not say about their correlation; zero
+        for one parent whose levels all have mass).
+
+        A cluster whose parents' beliefs moved after its last update absorbs them and every parent
+        in its table takes its marginal. A parent the cluster absorbed alone already holds that
+        marginal and is not marked as moved again; the others are, so the clusters that hold them
+        absorb in turn. On a tree of clusters this settles within one pass per cluster. Where it
+        has not (clusters joined in a loop), the clusters absorb and publish all their parents
+        for a fixed number of rounds (:meth:`_settle`); the posterior is then an approximation,
+        and the beliefs agree with the clusters holding them once the rounds have converged. The
+        normalisers returned are those of the passes before the rounds: the rounds' own are not
+        part of the evidence, which therefore does not depend on their count."""
+        normalisers = []
+        for _ in range(len(self.own) + 1):
+            settled = True
+            for f in self.own:
+                stale = self._stale(f)
+                if not stale:
+                    continue
+                settled = False
+                log_norm, moved = self._absorb(out, f, stale)
+                normalisers.append(log_norm)
+                marginals = mode_marginals(out[f])
+                for p, g in enumerate(self.parents[f]):
+                    out[g] = (
+                        marginals[p]
+                        if moved is None
+                        else _hybrid.where_tree(moved, marginals[p], out[g])
+                    )
+                    if p not in stale or len(stale) > 1:
+                        self.moved(g, flag=moved)
+                self.synced[f] = {g: self.version.get(g, 0) for g in self.parents[f]}
+            if settled:
+                break
+        if any(self._stale(f) for f in self.own):
+            self._settle(out, list(self.own))
+        for f, own in self.own.items():
+            for p in range(len(self.parents[f]) - 1, len(own) - 1, -1):
+                out[f] = sum_out_parent(out[f], p)
+            self.parents[f] = list(own)
+        return normalisers
+
+    def _settle(self, out: list, clusters: list[int]) -> None:
+        """Absorb and publish every parent of ``clusters`` in turn, ``rounds`` times (the
+        system's ``num_iters``, the count the mean-field sweep runs for, and at least once): a
+        fixed count, so the tick stays differentiable. The rounds are undamped and nothing
+        checks that they converged."""
+        parents = sorted({g for f in clusters for g in self.parents[f]})
+
+        def one_round(state, _):
+            cl, beliefs = state
+            cl, beliefs = list(cl), dict(beliefs)
+            for i, f in enumerate(clusters):
+                table = self.parents[f]
+                cl[i], _ = absorb_parent_beliefs(
+                    cl[i], tuple(range(len(table))), tuple(beliefs[g].log_probs for g in table)
+                )
+                for g, belief in zip(table, mode_marginals(cl[i]), strict=True):
+                    beliefs[g] = belief
+            return (tuple(cl), beliefs), None
+
+        start = (tuple(out[f] for f in clusters), {g: out[g] for g in parents})
+        first, _ = one_round(start, None)  # the carry's structure, whatever the beliefs came as
+        (cl, beliefs), _ = jax.lax.scan(one_round, first, None, length=max(self.rounds - 1, 0))
+        for f, q in zip(clusters, cl, strict=True):
+            out[f] = q
+        for g in parents:
+            out[g] = beliefs[g]
+            self.moved(g)
+        for f in clusters:
+            self.synced[f] = {g: self.version.get(g, 0) for g in self.parents[f]}
+
+
+def _to_table(log_lik: Array, deps: tuple[int, ...], parents: list[int], sizes) -> Array:
+    """A log-likelihood over ``deps`` (one axis each, in order) as one over the joint
+    configurations of ``parents`` (row-major), constant over the parents it does not read."""
+    order = [deps.index(g) for g in parents if g in deps]
+    t = jnp.transpose(log_lik, order)
+    shape = tuple(sizes[p] if g in deps else 1 for p, g in enumerate(parents))
+    return jnp.broadcast_to(t.reshape(shape), tuple(sizes)).reshape(-1)
+
+
+def _by_modality_mode(grown: ModeMixtureGaussian, mode_of: np.ndarray, n_obs: int):
+    """A switching grow's belief over (component ``z``, configuration ``u``) as the
+    ``K · P`` mixture over (component, modality mode ``j``), component-major: the pair ``(z,
+    j)`` weighs ``Σ_{u: mode_of[u] = j}`` of the grown weights and holds ``z``'s Kalman
+    posterior under model ``j``."""
+    m = grown.num_configurations
+    k, d = grown.num_components // m, grown.dim
+    if m == n_obs and np.array_equal(mode_of, np.arange(m)):  # one configuration per mode
+        return MixtureGaussian(log_weights=grown.log_weights, means=grown.means, chols=grown.chols)
+    reads = jnp.asarray(
+        np.where(mode_of[:, None] == np.arange(n_obs)[None, :], 0.0, -np.inf),
+        grown.log_weights.dtype,
+    )
+    lw = _log_matmul(grown.log_weights.reshape(k, m), reads)  # (K, P)
+    first = np.array([np.flatnonzero(mode_of == j)[0] for j in range(n_obs)])
+    return MixtureGaussian(
+        log_weights=lw.reshape(-1),
+        means=grown.means.reshape(k, m, d)[:, first].reshape(k * n_obs, d),
+        chols=grown.chols.reshape(k, m, d, d)[:, first].reshape(k * n_obs, d, d),
+    )
+
+
+def _condition_cluster(clusters: _Clusters, out: list, f: int, H, c, R_chol, y):
+    """Condition cluster factor ``f`` on ``y = H x + c + eps``, a model that does not depend on
+    the configuration: the cluster absorbs its parents' moved beliefs, each component takes its
+    Kalman update and is re-weighted (:func:`~hybrid_aif.inference.mode_mixture.
+    condition_mode_mixture`), and the parents take its marginals. ``H``, ``c`` and ``R_chol`` are
+    one array for every component or one per component, as :func:`_condition_mixture` takes
+    them. Returns ``(posterior, log_evidence, per_component_loglik)``, the log evidence including
+    the absorbed message's normaliser; the caller stores the posterior and publishes it."""
+    log_norm, _ = clusters.begin(out, f)
+    q = out[f]
+    post, log_ev, ll = condition_mixture_components(q, H, c, R_chol, y)
+    posterior = ModeMixtureGaussian(
+        log_weights=post.log_weights,
+        means=post.means,
+        chols=post.chols,
+        mode_log_probs=q.mode_log_probs,
+        parent_sizes=q.parent_sizes,
+        banked_parents=q.banked_parents,
+    )
+    return posterior, log_ev + log_norm, ll
+
+
+def _condition_mixture(system, out: list, f: int, H, c, R_chol, y, who: str):
+    """Condition the mixture factor ``f`` of ``out``, one with no own mode parents, on
+    ``y = H x + c + eps``.
 
     Every component takes the Kalman update and the weights are re-scored; ``H``, ``c`` and
     ``R_chol`` are each one array for every component or one per component (``(K, d_obs, d)``,
     ``(K, d_obs)``, and a :class:`~hybrid_aif.inference.linear_gaussian.DiagonalNoise` of scale
     ``(K, d_obs)``: a linearised neural modality reads each component at its own mean, and its
-    components are conditioned in state space). Where the state factor has categorical mode
-    parents, the mode prior is the banks' joint brought up to date by the parents' beliefs in
-    ``out`` as they stand when the modality is read (:func:`~hybrid_aif.inference.
-    mixture_filter.bank_mode_prior`); each bank enters at it with its within-bank weights, so
-    the posterior's bank masses are the joint mode posterior, the parents' beliefs are replaced
-    by its marginals, and the returned log evidence is that joint's total (with the prior's
-    normaliser, :func:`~hybrid_aif.inference.mixture_filter.bank_mode_log_normaliser`). Returns
-    ``(posterior, log_evidence, per_component_loglik or None)``; the caller stores the posterior.
+    components are conditioned in state space). A factor held jointly with its own mode parents
+    is conditioned by :func:`_condition_cluster`. Returns ``(posterior, log_evidence)``; the
+    caller stores the posterior.
     """
     if system.mixture_schedule != "mode_aligned":
         raise NotImplementedError(
@@ -322,25 +621,8 @@ def _condition_mixture(system, out: list, f: int, H, c, R_chol, y, who: str, fam
             "needs mode-owned slots (the per-mode evidence a cross-mode Runnalls merge "
             'destroys). Declare System(mixture_schedule="mode_aligned") to enable it.'
         )
-    q = out[f]
-    mode_parents = tuple(g for g in system._B[f] if families[g] == _hybrid.CATEGORICAL)
-    if not mode_parents:
-        posterior, log_ev, ll = condition_mixture_components(q, H, c, R_chol, y)
-        return posterior, log_ev, None
-    mode_beliefs = tuple(out[g] for g in mode_parents)
-    # each bank enters at its mode prior W' (the bank joint brought up to date by the parents'
-    # beliefs) with its within-bank weights, so the posterior's bank masses are the joint mode
-    # posterior
-    banked = MixtureGaussian(
-        log_weights=bank_prior_log_weights(q.log_weights, mode_beliefs),
-        means=q.means,
-        chols=q.chols,
-    )
-    posterior, _, ll = condition_mixture_components(banked, H, c, R_chol, y)
-    updated, log_ev = bank_evidence_message(q.log_weights, mode_beliefs, ll)
-    for g, q_mode in zip(mode_parents, updated, strict=True):
-        out[g] = q_mode
-    return posterior, log_ev, ll
+    posterior, log_ev, _ = condition_mixture_components(out[f], H, c, R_chol, y)
+    return posterior, log_ev
 
 
 def infer_states(
@@ -432,7 +714,9 @@ def _collapse_posterior(
     params = system._p(params)
     if system._is_amortized(params):
         return _amortized.collapse_codes(system._amortized_structure(params, face), beliefs, key)
-    return _sample.collapse_beliefs(beliefs, key)
+    families = system._families(params)
+    clusters = _hybrid.mode_cluster_parents(system._B, families, system.mixture_schedule)
+    return _sample.collapse_beliefs(beliefs, key, clusters)
 
 
 def _infer_states_expected(
@@ -492,12 +776,16 @@ def _infer_states_expected(
     validation._validate_analytic_declaration(system, params)  # before any family derivation
     n_mods = len(params.likelihood)
     pre_reduce: list[MixtureGaussian | None] = [None] * n_mods
+    folded: list[Array | None] = [None] * n_mods
     mode_log_ev: list[Array | None] = [None] * n_mods
     log_ev: list[Array | None] = [None] * n_mods
     flags: list[Array | None] = [None] * len(params.transition)
     free_energy: list[Array | None] = [None]
     # each LG modality's log evidence, the term the tick's free energy subtracts
     evidence_terms: list[Array | None] = [None] * n_mods
+    # the log normalisers of the messages the clusters absorb at the end of the tick, evidence
+    # the modalities' terms do not hold
+    closing_terms: list[Array] = []
     # each recognition message's ``- log Z + E_q[log m]`` and its log normaliser, and each
     # covered modality's ``- E_q[log p(o | s)]`` by modality name
     message_terms: list[Array] = []
@@ -513,7 +801,7 @@ def _infer_states_expected(
             total = jnp.zeros((), dtype)
         else:
             total = free_energy[0]
-        for ev in evidence_terms:
+        for ev in (*evidence_terms, *closing_terms):
             if ev is not None:
                 total = total - ev
         for term in message_terms:
@@ -522,6 +810,7 @@ def _infer_states_expected(
             if entry.variable in system._facs:
                 message_log_z.setdefault(f"recognition:{entry.variable}", jnp.zeros_like(total))
         return InferenceDetail(
+            folded_mass=tuple(folded) if any(d is not None for d in folded) else (),
             pre_reduce=tuple(pre_reduce),
             mode_log_evidence=tuple(mode_log_ev),
             log_evidence=tuple(log_ev),
@@ -623,6 +912,8 @@ def _infer_states_expected(
     system._validate(params, face, declared=True)
     priors = system._initial_priors(params, face) if priors is None else priors
     out: list[Belief] = list(priors)
+    clusters = _Clusters(system, families, out)
+    routed_flags: list = []
     measurements = _measurements(
         system,
         params,
@@ -657,14 +948,59 @@ def _infer_states_expected(
         and m not in covered
         and not any(g < s and families[g] != _hybrid.CATEGORICAL for g in A_deps[m])
     )
+    # discrete evidence tying an own parent of a cluster to another state factor is written into
+    # that cluster's joint (the first cluster, in factor order, holding one of its parents), its
+    # parents outside the cluster appended to the table for the rest of the tick; it leaves the
+    # mean-field sweep. Evidence on one parent alone stays in the sweep, exact there, and reaches
+    # the cluster through that parent's belief.
+    to_cluster = {
+        m: owner
+        for m in (*cat_m, *emission_m, *neural_tab_m)
+        if len(set(A_deps[m])) > 1
+        and all(g < s for g in A_deps[m])
+        and (
+            owner := next(
+                (f for f, own in clusters.own.items() if any(g in own for g in A_deps[m])),
+                None,
+            )
+        )
+        is not None
+    }
+    # collect: each cluster takes its discrete evidence first, so the sweep reads its parents at
+    # the cluster's marginals (distribute) and the cluster later absorbs only what the sweep adds
+    for m, f in sorted(to_cluster.items()):
+        present = True if masks is None else masks[m]
+        if present is False:
+            continue
+        log_lik, support = _discrete_evidence(system, params, m, observations[m], priors, s)
+        clusters.extend(out, f, A_deps[m])
+        before = None if present is True else list(out)
+        log_norm, _ = clusters.begin(out, f)
+        out[f], log_ev[m] = condition_mode_mixture_discrete(
+            out[f], _to_table(log_lik, A_deps[m], clusters.parents[f], out[f].parent_sizes)
+        )
+        log_ev[m] = log_ev[m] + log_norm
+        clusters.publish(out, f, present)
+        out, log_ev[m] = _present_select(present, out, before, log_ev[m])
+        evidence_terms[m] = log_ev[m]
+        if support is not None:
+            for g, worst in zip(A_deps[m], support, strict=True):
+                flag = worst < support_floor
+                if present is not True:
+                    flag = jnp.logical_and(present, flag)
+                routed_flags.append((g, flag))
+    sweep_priors = tuple(out[f] for f in cat_f) if to_cluster else tuple(priors[f] for f in cat_f)
+    swept_cat_m = tuple(m for m in cat_m if m not in to_cluster)
+    swept_emission_m = tuple(m for m in emission_m if m not in to_cluster)
+    swept_neural_m = tuple(m for m in neural_tab_m if m not in to_cluster)
     pos: dict[int, int] = {}
     row_pre: tuple = ()
     if cat_f:
         pos = {f: i for i, f in enumerate(cat_f)}
-        sub_m = cat_m + emission_m + neural_tab_m
-        sub_lls: list = [params.likelihood[m] for m in cat_m]
-        sub_obs: list = [observations[m] for m in cat_m]
-        for m in emission_m:
+        sub_m = swept_cat_m + swept_emission_m + swept_neural_m
+        sub_lls: list = [params.likelihood[m] for m in swept_cat_m]
+        sub_obs: list = [observations[m] for m in swept_cat_m]
+        for m in swept_emission_m:
             shape = tuple(priors[f].probs.shape[-1] for f in A_deps[m])
             if masks is not None and masks[m] is False:
                 sub_lls.append(jnp.zeros((1, *shape), tree_float_dtype(params.likelihood[m])))
@@ -673,7 +1009,7 @@ def _infer_states_expected(
                     _emission.emission_log_likelihood(params.likelihood[m], observations[m], shape)
                 )
             sub_obs.append(jnp.zeros((), jnp.int32))
-        for m in neural_tab_m:
+        for m in swept_neural_m:
             shape = tuple(priors[f].probs.shape[-1] for f in A_deps[m])
             if masks is not None and masks[m] is False:
                 sub_lls.append(jnp.zeros((1, *shape), tree_float_dtype(params.likelihood[m])))
@@ -686,22 +1022,25 @@ def _infer_states_expected(
             sub_obs.append(jnp.zeros((), jnp.int32))
         sub_deps = tuple(tuple(pos[f] for f in A_deps[m]) for m in sub_m)
         sub_masks = None if masks is None else tuple(masks[m] for m in sub_m)
-        exempt = tuple(range(len(cat_m), len(sub_m)))
+        exempt = tuple(range(len(swept_cat_m), len(sub_m)))
         lls, deps, obs_all, masks_all, exempt_all = _append_rows(
             tuple(sub_lls), sub_deps, tuple(sub_obs), sub_masks, exempt, rows, pos
         )
         sub_posteriors, sub_flags = fpi_support(
             lls,
             deps,
-            tuple(priors[f] for f in cat_f),
+            sweep_priors,
             obs_all,
             num_iters=system.num_iters,
             masks=masks_all,
             support_floor=support_floor,
             support_exempt=exempt_all,
         )
+        swept = {cat_f[i] for d in deps for i in d}
         for f, q, flag in zip(cat_f, sub_posteriors, sub_flags, strict=True):
             out[f] = q
+            if f in swept:
+                clusters.moved(f)
             if f < s:
                 flags[f] = flag
         if detail:  # the tabular stage's free energy, before any LG mode message
@@ -710,7 +1049,7 @@ def _infer_states_expected(
                 pre, _ = fpi_support(
                     tuple(sub_lls),
                     sub_deps,
-                    tuple(priors[f] for f in cat_f),
+                    sweep_priors,
                     tuple(sub_obs),
                     num_iters=system.num_iters,
                     masks=sub_masks,
@@ -720,12 +1059,14 @@ def _infer_states_expected(
             free_energy[0] = mean_field_free_energy(
                 tuple(sub_lls),
                 sub_deps,
-                tuple(priors[f] for f in cat_f),
+                sweep_priors,
                 pre,
                 tuple(sub_obs),
                 sub_masks,
             )
             row_pre = pre
+    for g, flag in routed_flags:
+        flags[g] = flag if flags[g] is None else jnp.logical_or(flags[g], flag)
     # a neural modality's linearisation and a noise map are read at the belief the factor holds
     # when the modality is reached (the sequential extended filter): the tick's prior for the
     # first modality over it, the running posterior after an earlier one; a mixture-carried
@@ -767,17 +1108,38 @@ def _infer_states_expected(
                 ),
             )
             obs_parents = ()
+        cluster = f in clusters
+        if cluster and obs_parents and present is not False:
+            #  the parents the modality reads outside the cluster's table join it for the rest
+            #  of the tick, so later evidence on the factor reaches them
+            clusters.extend(out, f, obs_parents)
+        # a switching modality on a factor held with no parent, whose mode parents include a
+        # cluster's own parents, reads them from that cluster's joint and sends its message back
+        # into it (the first such cluster, the other mode parents appended to its table)
+        via = (
+            None
+            if cluster or not obs_parents or any(g >= s for g in obs_parents)
+            else next(
+                (h for h, own in clusters.own.items() if any(g in own for g in obs_parents)),
+                None,
+            )
+        )
+        if via is not None and present is not False:
+            clusters.extend(out, via, obs_parents)
         before = None
         if present is not True:
             before = list(out)
             if obs_parents:
-                #  the switching update pads the factor to the static budget, so its
+                #  the switching update brings the factor to the static budget, so its
                 #  absence must leave the factor at the SAME shape: the prior, brought to the
-                #  budget (within each bank where the factor's own mode parents own its slots)
-                own = tuple(g for g in system._B[f] if families[g] == _hybrid.CATEGORICAL)
-                n_banks = math.prod(out[g].probs.shape[-1] for g in own)
-                if own and system.mixture_schedule == "mode_aligned":
-                    before[f] = fit_banks(before[f], system.mixture_k, n_banks)
+                #  budget
+                if cluster:
+                    before[f] = fit_mode_mixture(
+                        before[f],
+                        system.mixture_k,
+                        system.mixture_surplus,
+                        group_parents=len(clusters.own[f]),
+                    )
                 else:
                     before[f] = _hybrid.pad_mixture(before[f], system.mixture_k)
             if present is False:
@@ -789,13 +1151,83 @@ def _infer_states_expected(
             lin_H, lin_c, lin_R, _ = _observation_model(
                 system, a, m, out[f], out, priors, families, s, present
             )
+        if obs_parents and cluster:
+            #  a cluster factor: each (component, configuration of its table) pair is scored
+            #  under the modality mode the configuration reads, the pairs are reduced within
+            #  each configuration of the factor's own mode parents, and every parent in the
+            #  table takes its marginal (mixture-filtering.md, the note of 2026-11-28)
+            log_norm, _ = clusters.begin(out, f)
+            q = out[f]
+            table = clusters.parents[f]
+            mode_of = configuration_map(q.parent_sizes, tuple(table.index(g) for g in obs_parents))
+            n_obs = math.prod(out[g].probs.shape[-1] for g in obs_parents)
+            if neural:
+                H, c, R_chol = lin_H, lin_c, lin_R
+            else:
+                H = _per_mode(a.H, n_obs, 2)
+                c = _per_mode(a.c, n_obs, 1)
+                R_chol = _per_mode(a.R_chol, n_obs, 2)
+            grown, log_ev[m], mode_log_ev[m] = grow_mode_mixture_switching(
+                q, H, c, R_chol, observations[m], mode_of
+            )
+            log_ev[m] = log_ev[m] + log_norm
+            pre_reduce[m] = _by_modality_mode(grown, mode_of, n_obs)
+            n_own = len(clusters.own[f])
+            n_groups = math.prod(q.parent_sizes[:n_own])
+            per = -(-system.mixture_k // n_groups) + system.mixture_surplus
+            if (
+                system.mixture_surplus == 0
+                and q.banked_parents >= n_own
+                and q.num_components <= n_groups * per
+            ):
+                # the cluster lies in banks over its own parents (canonical_cluster's
+                # invariant): a configuration's live candidates are at most its slots' worth of
+                # components times the appended parents' configurations, so they are kept in
+                # grow order and merged by Runnalls only past the slots; any candidate past that
+                # count is folded and its mass reported, zero while the invariant holds
+                out[f], folded[m] = reduce_mode_mixture(
+                    group_leading(grown, n_groups),
+                    system.mixture_k,
+                    per,
+                    group_parents=n_own,
+                    in_order=True,
+                    grow_layout=True,
+                    live_cap=per * (q.num_configurations // n_groups),
+                )
+            else:
+                # no layout known, or a surplus: Runnalls within each configuration over all
+                # its candidates, then (with a surplus) across configurations
+                out[f], folded[m] = reduce_mode_mixture(
+                    group_leading(grown, n_groups),
+                    system.mixture_k,
+                    per,
+                    group_parents=n_own,
+                    grow_layout=True,
+                )
+            clusters.publish(out, f, present)
+            out, log_ev[m] = _present_select(present, out, before, log_ev[m])
+            if present is not True:
+                folded[m] = jnp.where(present, folded[m], jnp.zeros_like(folded[m]))
+            evidence_terms[m] = log_ev[m]
+            continue
         if obs_parents:
             # Switching observation: grow the factor to K*M and read the mode message from the
-            # grown weights before reducing; a factor whose own mode parents own its slots
-            # (mode-aligned banks) reads its banks and stays bank-aligned (mixture-filtering.md
-            # Guidance and the note on a switching modality on a mode-aligned mixture)
+            # grown weights before reducing (mixture-filtering.md Guidance)
             q = out[f]
-            mode_lp = _hybrid._mode_log_weights(tuple(out[g] for g in obs_parents))
+            if via is not None:
+                log_norm, _ = clusters.begin(out, via)
+                table = clusters.parents[via]
+                via_of = configuration_map(
+                    out[via].parent_sizes, tuple(table.index(g) for g in obs_parents)
+                )
+                n_obs = math.prod(out[g].probs.shape[-1] for g in obs_parents)
+                reads = jnp.asarray(
+                    np.where(via_of[:, None] == np.arange(n_obs)[None, :], 0.0, -np.inf),
+                    out[via].mode_log_probs.dtype,
+                )
+                mode_lp = _log_matmul(mode_joint_log_probs(out[via])[None], reads)[0]
+            else:
+                mode_lp = _hybrid._mode_log_weights(tuple(out[g] for g in obs_parents))
             if neural:
                 grown, per_mode_ev, ll_km = condition_mixture_switching_components(
                     q, lin_H, lin_c, lin_R, observations[m], mode_lp, per_component=True
@@ -804,34 +1236,17 @@ def _infer_states_expected(
                 grown, per_mode_ev, ll_km = condition_mixture_switching_components(
                     q, a.H, a.c, a.R_chol, observations[m], mode_lp
                 )
-            own_modes = tuple(g for g in system._B[f] if families[g] == _hybrid.CATEGORICAL)
-            if own_modes and system.mixture_schedule == "mode_aligned":
-                #  the factor's banks are its own mode parents: each (component, modality mode)
-                #  pair whose bank and mode agree on the parents both read is scored, and every
-                #  parent of either takes its marginal of the joint mode posterior
-                union = own_modes + tuple(g for g in obs_parents if g not in own_modes)
-                obs_axes = tuple(union.index(g) for g in obs_parents)
-                updated, log_ev[m], per_mode_ev, pair_lw = bank_switching_message(
-                    tuple(out[g] for g in union), len(own_modes), obs_axes, q.log_weights, ll_km
-                )
-                for g, q_mode in zip(union, updated, strict=True):
+            if via is not None:
+                out[via], _ = condition_mode_mixture_discrete(out[via], per_mode_ev[via_of])
+                clusters.publish(out, via, present)
+                log_ev[m] = jax.scipy.special.logsumexp(mode_lp + per_mode_ev) + log_norm
+            else:
+                updated = switching_mode_message(tuple(out[g] for g in obs_parents), per_mode_ev)
+                for g, q_mode in zip(obs_parents, updated, strict=True):
                     out[g] = q_mode
-                grown = MixtureGaussian(
-                    log_weights=pair_lw.reshape(-1), means=grown.means, chols=grown.chols
-                )
-                pre_reduce[m], mode_log_ev[m] = grown, per_mode_ev
-                sizes = tuple(out[g].probs.shape[-1] for g in union)
-                out[f] = bank_aligned_posterior(
-                    grown, sizes, len(own_modes), obs_axes, system.mixture_k
-                )
-                out, log_ev[m] = _present_select(present, out, before, log_ev[m])
-                evidence_terms[m] = log_ev[m]
-                continue
-            updated = switching_mode_message(tuple(out[g] for g in obs_parents), per_mode_ev)
-            for g, q_mode in zip(obs_parents, updated, strict=True):
-                out[g] = q_mode
+                clusters.moved(*obs_parents)
+                log_ev[m] = jax.scipy.special.logsumexp(mode_lp + per_mode_ev)
             pre_reduce[m], mode_log_ev[m] = grown, per_mode_ev
-            log_ev[m] = jax.scipy.special.logsumexp(mode_lp + per_mode_ev)
             out[f] = _hybrid.pad_mixture(grown, system.mixture_k)
             out, log_ev[m] = _present_select(present, out, before, log_ev[m])
             evidence_terms[m] = log_ev[m]
@@ -852,12 +1267,15 @@ def _infer_states_expected(
             out, log_ev[m] = _present_select(present, out, before, log_ev[m])
             evidence_terms[m] = log_ev[m]
             continue
-        posterior, log_ev[m], ll = _condition_mixture(
-            system, out, f, H, c, R_chol, observations[m], f"modality {mods[m]!r}", families
-        )
-        if ll is not None:
-            mode_log_ev[m] = ll
-        out[f] = posterior
+        if cluster:
+            out[f], log_ev[m], mode_log_ev[m] = _condition_cluster(
+                clusters, out, f, H, c, R_chol, observations[m]
+            )
+            clusters.publish(out, f, present)
+        else:
+            out[f], log_ev[m] = _condition_mixture(
+                system, out, f, H, c, R_chol, observations[m], f"modality {mods[m]!r}"
+            )
         out, log_ev[m] = _present_select(present, out, before, log_ev[m])
         evidence_terms[m] = log_ev[m]
     for ms in measurements:
@@ -870,11 +1288,13 @@ def _infer_states_expected(
         R_chol = jnp.diag(ms.scale)
         H, c = jnp.eye(d, dtype=R_chol.dtype), jnp.zeros(d, R_chol.dtype)
         before = None if present is True else list(out)
-        if families[f] == _hybrid.MIXTURE:
-            posterior, log_z, _ = _condition_mixture(
-                system, out, f, H, c, R_chol, ms.loc, f"recognition entry {ms.variable!r}", families
+        if f in clusters:
+            out[f], log_z, _ = _condition_cluster(clusters, out, f, H, c, R_chol, ms.loc)
+            clusters.publish(out, f, present)
+        elif families[f] == _hybrid.MIXTURE:
+            out[f], log_z = _condition_mixture(
+                system, out, f, H, c, R_chol, ms.loc, f"recognition entry {ms.variable!r}"
             )
-            out[f] = posterior
         else:
             out[f], log_z = condition(out[f], H, c, R_chol, ms.loc)
         out, log_z = _present_select(present, out, before, log_z)
@@ -887,6 +1307,7 @@ def _infer_states_expected(
             term = -log_z + expect
             message_terms.append(term if present is True else jnp.where(present, term, 0.0))
             message_log_z[f"recognition:{ms.variable}"] = log_z
+    closing_terms.extend(clusters.close(out))
     if detail:
         _categorical_terms(rows, row_pre, out, pos, message_terms, message_log_z)
         for m in sorted(covered):
@@ -1074,10 +1495,14 @@ def _update_empirical_prior(
         system.mixture_schedule,
         table=system._table,
         space=system._space(params),
+        mixture_surplus=system.mixture_surplus,
         cells=system._cell_parents(),
     )
-    own_modes = _hybrid.bank_parents(system._B, families, system.mixture_schedule)
+    clusters = _hybrid.mode_cluster_parents(system._B, families, system.mixture_schedule)
     pushed = transition(
-        _hybrid.prepare_beliefs(beliefs, families, system.mixture_k, own_modes), action
+        _hybrid.prepare_beliefs(
+            beliefs, families, system.mixture_k, clusters, system.mixture_surplus
+        ),
+        action,
     )
-    return pushed if key is None else _sample.collapse_beliefs(pushed, key)
+    return pushed if key is None else _sample.collapse_beliefs(pushed, key, clusters)

@@ -184,23 +184,22 @@ What the library can do, shipped only. Details: `project-brief.md` (architecture
   level). Continuous: exact linear-Gaussian conditioning. Hybrid:
   switching-observation mixture filtering — exact grow, Runnalls
   reduction at a static budget — with per-cell/mode evidence surfaced
-  (`infer_states(detail=True)`). On a `mode_aligned` mixture with mode parents of its own, a
-  switching modality reads the factor's per-mode banks, scoring only the (component, mode) pairs
-  that agree on the parents both read; every parent of either set takes its marginal of the
-  joint mode posterior, the evidence is that joint's total, and the factor stays bank-aligned.
-  On every update of such a factor (switching or not) the mode prior is the banks' joint over
-  the parents brought up to date by the parents' beliefs, each bank enters at it with its
-  within-bank weights, and the posterior's bank masses are the joint mode posterior. For one
-  mixture factor (any number of own parents, correlated banks), tabular messages each on one
-  own parent and any number and order of Gaussian modalities on it, the posteriors and the
-  total evidence are the exact joint's; not exact: a message coupling two own parents, a
-  parent outside the factor's own (it takes only the message of the switching modality that
-  reads it), and an own parent shared with another factor (its message reaches this factor's
-  banks at this factor's next update) (`design/mixture-filtering.md` D3 and the note on a
-  switching modality on a mode-aligned mixture). Prediction keeps the same joint: a component
-  grows into each new mode at the mode transition read from its own bank, and the planner's
-  predictive of a switching modality weighs only the (component, mode) pairs that agree with
-  the banks (the note on prediction in the same record).
+  (`infer_states(detail=True)`). A `mode_aligned` mixture factor with mode parents of its own holds one
+  joint over its components, those parents' configuration and its state
+  (`ModeMixtureGaussian`: each component carries its belief over the configuration), which
+  `infer_states` returns as its posterior. A switching modality scores only the (component,
+  configuration) pairs that belief allows; a modality parent outside the factor's own joins
+  the joint for the tick, so later evidence reaches it; discrete evidence tying an own parent
+  to another state factor is written into the joint, not swept by mean-field; and at the end
+  of the tick every parent's belief is the joint's marginal. Where such factors and the
+  discrete factors they exchange messages with form a tree, the posteriors and the total
+  evidence are the exact joint's; factors joined in a loop are approximate, and agree once their
+  `num_iters` rounds of exchanged marginals have converged. A prior
+  supplied as a plain mixture or a Gaussian is independent of the modes. Prediction keeps the
+  joint (a component grows into each new configuration at the mode transition read from its
+  own), the planner's switching predictive weighs the same pairs, and `mixture_surplus` lets
+  the reduction move slots between configurations (`design/mixture-filtering.md` D3 and the
+  note of 2026-12-03).
 - Filtering under external control: `infer_states` runs every tick
   whether or not the agent acts (operator-coexistence pattern,
   fielded).

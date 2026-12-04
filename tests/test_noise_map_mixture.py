@@ -29,6 +29,7 @@ from hybrid_aif.distributions import (
     ConditionalGaussian,
     Gaussian,
     MixtureGaussian,
+    ModeMixtureGaussian,
 )
 from hybrid_aif.factors import (
     GridNoiseMap,
@@ -112,6 +113,14 @@ def _showcase(noise, *, policy_len=2, planner="enumeration", state_parent=False)
     return system, params
 
 
+def _with_banks(params):
+    """``params`` with the prior over ``x`` marked as one bank per terrain level."""
+    prior = ModeMixtureGaussian.from_banks(params.initial_state_prior["x"], (2,))
+    return dataclasses.replace(
+        params, initial_state_prior={**params.initial_state_prior, "x": prior}
+    )
+
+
 def _sensor(level: int) -> Categorical:
     return Categorical.from_probs(jax.nn.one_hot(level, 2))
 
@@ -153,6 +162,7 @@ def test_a_one_component_mixture_reads_the_map_as_the_gaussian_does():
 @pytest.mark.parametrize("level", [0, 1])
 def test_each_component_takes_the_kalman_update_at_its_own_noise(level):
     system, params = _showcase(_levelled())
+    params = _with_banks(params)
     beliefs = system.initial_priors(params)
     y = jnp.array([0.2, 0.1])
     posterior, detail = system.infer_states(

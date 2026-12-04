@@ -57,38 +57,48 @@ report promised.
 For an LG modality observing a mixture-carried factor:
 
 - factor posterior: `condition_mixture` on the (predicted) prior — exact. Where the factor has
-  declared discrete mode parents and the schedule is `mode_aligned`, there is one joint
-  `p(c, x) = p(c) p(x | c)`: `p(x | c)` is bank `c`, its components at their within-bank
-  weights, and `p(c)` is stored twice, as the bank masses `W(c)` (a joint over the parents)
-  and as the parents' categorical beliefs `q_g` (its marginals). The banks have received every
-  Gaussian message of this factor; the beliefs have also received the messages from elsewhere
-  (the tabular stage, other factors' modalities). The mode prior of an update is the bank
-  joint brought up to date by what each parent has learned from elsewhere,
-  `W'(c) ∝ W(c) · Π_g q_g(c_g) / W_g(c_g)` (`W_g` the marginal of `W` over parent `g`; a
-  parent level whose banks hold no components contributes zero), normalised: with one parent
-  `W' = q` on the levels that hold components, and with beliefs equal to the banks' marginals
-  `W' = W`. Each bank enters the update at `W'(c)` with its within-bank weights, so after the
-  update the banks' masses are the joint mode posterior over the parents. The normaliser of
-  `W'` (`log Σ_c W(c) Π_g q_g(c_g) / W_g(c_g)`, `W` normalised) enters the modality's log
-  evidence: it is zero for one parent whose every level with belief has components and for
-  beliefs equal to the banks' marginals, and a level that has belief but no components lowers
-  the evidence by the log of the belief mass that has components.
-- if the factor has a declared discrete mode parent AND the schedule is
-  `mode_aligned`: the mode posterior updates from bank evidence —
-  `q(mode=c) ∝ W'(c) · p(y | mode=c)`, `p(y | mode=c)` the bank's
-  **within-group-normalized** evidence, so the prior mass enters once; each parent takes its
-  marginal of that joint, and the modality's log evidence is its total plus the normaliser
-  above. For one mixture factor with any number of own parents and correlated banks, tabular
-  messages each on one own parent, and any number and order of Gaussian modalities on the
-  factor, the parents' posteriors, the factor posterior and the total log evidence are the
-  exact joint's. Three cases are not: a message from elsewhere that couples two own parents (a
-  tabular modality reading both), since the parents' beliefs are stored as marginals and the
-  correlation among the parents lives in the banks only; a parent outside the factor's own,
-  read by a switching modality, which receives that modality's message only, so a later
-  Gaussian modality on the same factor sends it none and its belief lacks that evidence (the
-  factor's banks, the own parents and the evidence stay exact); and an own parent shared with
-  another factor, whose message from that factor reaches this factor's banks and its other own
-  parents only at this factor's next update. This is the integrated-evidence-up boundary
+  declared discrete mode parents (the state factors its transition switches on, its *own mode
+  parents*) and the schedule is `mode_aligned`, the factor is a *cluster*: it holds one joint
+  over its component index `z`, the joint configuration `c` of those parents and its state `x`,
+  `q(z, c, x) = q(z) · q(c | z) · q(x | z)`, as a `ModeMixtureGaussian` whose `mode_log_probs`
+  is `log q(c | z)`. The state and the configuration are independent given the component; that
+  is the one conditional independence the belief asserts. A component born of a prediction or
+  of a switching update has a definite configuration (a one-hot `q(c | z)`); a belief
+  independent of the modes has `q(c | z) = q(c)` for every component. Each own parent `g` is
+  also a categorical factor with a belief `q_g` that other updates read and write, and the two
+  are kept in agreement by messages: after an update of the cluster each parent in its table
+  takes the cluster's marginal, and a parent whose belief has moved since is absorbed by the
+  cluster as discrete evidence `ℓ(c) = Π_g q_g(c_g) / W_g(c_g)` (`W_g` the cluster's marginal
+  for `g`; a level the cluster gives no mass contributes zero), whose log normaliser enters the
+  tick's log evidence. With one moved parent the normaliser is zero where every level with
+  belief has mass in the cluster.
+- the updates of a cluster are each one step of Bayes on that joint. A Gaussian modality
+  multiplies `q(z)` by each component's evidence and conditions `q(x | z)`. A switching
+  Gaussian modality scores each (component, configuration) pair with `q(c | z) > 0` under the
+  modality mode that configuration reads, and each pair becomes a component with a definite
+  configuration; a parent of the modality outside the factor's own is appended to the table at
+  its belief and stays there for the rest of the tick, so later evidence on the state reaches
+  it, and is summed out at the end of the tick. Discrete evidence that ties an own parent to
+  another state factor (a tabular modality, an emission, a neural table without a continuous
+  parent) leaves the mean-field sweep and multiplies the joint, `q(z) ← q(z) Σ_c q(c | z) ℓ(c)`
+  and `q(c | z) ∝ q(c | z) ℓ(c)`, before the sweep runs; the sweep then reads the clusters'
+  marginals as its priors and the clusters absorb what it moved. Evidence on a single own
+  parent stays in the sweep, where it is exact. At the end of the tick every cluster absorbs
+  the parents that moved after its last update and every parent takes its cluster's marginal.
+  Where the clusters and the discrete factors they exchange messages with form a tree, the
+  parents' posteriors, the factor posteriors and the total log evidence are the exact joint's
+  (`tests/test_mode_cluster.py`, against enumeration). What is not exact: clusters joined in a
+  loop (two clusters sharing two parents, or both appending one outside parent), which exchange
+  marginals for `num_iters` rounds (at least one), undamped: an approximation, in agreement
+  once the rounds have converged, which two to four rounds do on the loops tested and which
+  near-deterministic tables that contradict each other around the loop do not within the
+  count (the result then depends on the count and the order). The reported evidence on a loop
+  is that of the tick's updates in order with the correlation corrections of the closing
+  passes before those rounds; the rounds do not enter it; a discrete modality
+  between two factors neither of which a cluster owns, which is the mean-field sweep's; a
+  mixture factor with no mode parents of its own read by a modality that switches on a
+  cluster's parents, whose own moments do not take later evidence on those parents; and any
+  reduction that merges live components (D2). This is the integrated-evidence-up boundary
   message the brief calls "the duct tape that is the product".
 - the `NotImplementedError` remains only for genuinely unsupported
   shapes: mixture evidence under `runnalls` scheduling (alignment lost —
@@ -137,7 +147,8 @@ first and compresses with a principled merge criterion (vs GPB1-style
 collapse-early, rejected by ablation in the v0.1 demo). Reading: each grown
 component is a mode-*history* remnant (anonymous, safe to merge); the mode
 *factor* carries the semantic present. `mode_aligned` merges histories only
-within the same current mode — which is why bank mass = mode posterior.
+within the same current mode — which is why the mass of the components at a mode is that
+mode's posterior.
 
 **Semantics live in factors, never in components.** Mixture components are
 anonymous approximation slots for the continuous conditional; anything with a
@@ -151,7 +162,7 @@ grows with cross-mode component overlap, mode count, and per-mode complexity
 imbalance (equal k/M allocation cannot adapt), and "ranking-faithful" is
 relative to the model's inter-policy G gaps. Calibrate per model against the
 exact fallback below. Also note the mode-evidence message (D3) inherits
-reduction coarseness through the within-bank conditional, so the budget
+reduction coarseness through the conditional within each mode, so the budget
 guidance applies to filtering accuracy, not just planning ranks.
 
 **Exact fallback, in the standard code path.** The merge core forces dead
@@ -220,61 +231,65 @@ easier than phase 2 and does not lift family purity.*
   and filtering fidelity at the chosen k. Effort: one build agent for
   the library side; coverage stage 2 rides downstream afterwards.
 
-*Note (2026-11-28): a switching modality on a mode-aligned mixture.* Take a mixture-carried
-factor under `mixture_schedule="mode_aligned"` that has categorical mode parents of its own (the
-state factors its transition switches on), so its banks are their configurations, and a
-switching linear-Gaussian modality that observes it, whose mode parents may share some, all or
-none of the factor's. A (component, modality mode) pair is live only when the component's bank
-and the mode agree on the parents both read; with none shared every pair is live. Each
-configuration of the two parent sets together is scored by its bank's within-bank-normalised
-evidence under its modality mode, a bank with no components scoring zero, and is weighed by the
-mode prior of D3 for the factor's own parents, `W'`, times the beliefs of the modality's
-parents outside them; every parent of either set takes its marginal of that joint mode
-posterior, the modality's log evidence is the joint's total, and its per-mode evidence is
-`log p(y | j)` with the own parents it does not read at `W'` given the ones it reads. The
-factor posterior keeps the live pairs bank by bank, each pair weighed by `W'` of its bank, its
-component's within-bank weight, the beliefs of the modality's parents outside the factor's
-own, and its likelihood, so each bank's posterior mass is its configuration's joint mode
-posterior, and the per-mode counts the learning statistics read from the grown pairs are the
-modality parents' joint posterior. Where a bank's live pairs fit its `mixture_k // M` slots
-they keep their grow order, so with the modality's parents all among the factor's own and
-`mixture_k` equal to the factor's component count each component keeps its slot, and a bank
-with fewer pairs is padded with dead slots; otherwise each bank's pairs are reduced within the
-bank to its slots. A modality read afterwards therefore reads the banks, and successive
-Gaussian modalities in one tick, switching or not and in either order, give the exact joint
-under D3's conditions, the modality's log evidence including the normaliser of `W'`. A parent
-outside the factor's own takes the message of the switching modality that reads it and none
-from a Gaussian modality read later on the factor, so its belief lacks the later evidence. An absent switching modality leaves the factor at its prior, brought to
-the budget within each bank. A modality over action nodes gives the same factor, mode and
-evidence posteriors with or without a noise map, when the nodes' beliefs are points. Under
-`"runnalls"`, and for a factor with no mode parents of its own, the mixture carries no banks
-and the modality's mode message reads the whole mixture.
+*Note (2026-12-03): the mode joint is stored.* Before this note a cluster's joint with its mode
+parents was implied by slot position (slot `k` of `K` belonging to configuration
+`k // (K / M)`, a *bank*), and a mixture was read as banks when its component count was a
+multiple of the configuration count `M`. The joint is now the stored `q(c | z)` of D3, and
+nothing is read from a count.
 
-*Note (2026-12-02): prediction and the planner's predictive on a mode-aligned mixture.* The
-factor of the note above is a cluster: it holds a joint over its own mode parents and its state,
-and each parent is a variable other holders have beliefs about too. The two agree once messages
-are delivered: `W'` of D3 is the cluster absorbing a parent's newer marginal over its older one,
-and after a bank update each own parent's belief is the banks' marginal. Prediction keeps the
-joint. The exact step is `p(c', x') = Σ_c ∫ p(c' | c) p(x' | x, c') p(c) p(x | c)`, so component
-`k` grows into new mode `c'` with weight `w_k · T(c' | c(k))`: `w_k` its weight with its bank at
-`W'`, `c(k)` its bank, and `T` the product of the own parents' transitions, each read at the old
-levels of those of its parents that are among the factor's own (taken from the bank) and at the
-beliefs of its other parents. A parent whose transition reads none of the factor's own keeps its
-predicted marginal, and the step is the one before this note. An own parent whose transition
-reads one takes the predicted banks' marginal as its belief, and the counts a plan learns for
-its transition read its own-parent levels jointly from the banks; a parent that is an own parent
-of two such factors keeps the mean-field step and counts. A prior that is a Gaussian, or a
-mixture whose component count is not a multiple of the configuration count, is independent of
-the modes, and each bank takes all of it at its configuration's joint belief. The planner's
-predictive of a switching modality weighs a (component, modality mode) pair as the update does:
-the component's weight at `W'`, times the beliefs of the modality's parents outside the
-factor's own, on the pairs whose bank and mode agree, and zero elsewhere; the predictive
-entropy, the conditional entropy, the utility and the state information gain read that pair
-table. With the factor selected and an own parent unselected in a partial selection, the
-selected entropy is a guaranteed bracket rather than a value. Against enumeration the predicted
-banks, the parents' beliefs, the predictive density and a three-tick filter with nothing merged
-agree to rounding (`tests/test_mode_aligned_prediction.py`); the within-bank reduction, where a
-bank's grown components exceed its slots, is the approximation of D2.
+*A supplied prior.* A plain `MixtureGaussian` or a `Gaussian` is independent of the modes. It
+enters as its (component, configuration) pairs, each at the configuration's joint belief: held
+exactly when the prior's `n` components times `M` fit `mixture_k`, and otherwise reduced within
+each configuration on entry, which keeps each configuration's mass, mean and covariance. The
+inference face, `replay` and the planner's carry give the same belief. A hand-built mixture
+that is in banks says so: `ModeMixtureGaussian.from_banks(mixture, parent_sizes)`. A
+`ModeMixtureGaussian` is used as it is.
+
+*Reduction.* A grown belief has its candidates grouped by configuration. They are merged within
+each configuration (Runnalls, D2) down to `mixture_k // M + mixture_surplus` slots, and with a
+surplus the survivors are then merged across configurations down to `mixture_k` under the same
+bound for the joint over `(c, x)`: the state cost plus `w_i KL(t_i ‖ t*) + w_j KL(t_j ‖ t*)`,
+the weighted divergence of the two components' `q(c | z)` from that of their merge. With no
+surplus (the default) the result is the banks reduction; a surplus lets slots go where the
+mixture needs them, at up to several times the cost. A belief records statically
+(`banked_parents`) that its components have definite configurations with at most
+`mixture_k // M` per configuration; every operation sets the record from what it did. With the
+record and no surplus the switching update keeps a configuration's live candidates in their
+order and merges only what cannot fit, so a component keeps its slot when nothing merges;
+without it the ordinary merge runs. Should a belief carry the record wrongly, the excess is
+merged into the nearest kept component and its mass reported as `folded_mass` in
+`infer_states(detail=True)`: zero for every belief the library produces.
+
+*Prediction.* The exact step is `p(c', x') = Σ_c ∫ p(c' | c) p(x' | x, c') p(c) p(x | c)`:
+component `z` grows into new configuration `c'` with weight `q(z) Σ_c q(c | z) T(c' | c)`, after
+absorbing any parent that moved, `T` the product of the own parents' transitions, each read at
+the old levels of those of its parents that are among the factor's own and at the beliefs of
+its other parents. A parent whose transition reads none of the factor's own keeps its predicted
+marginal. An own parent whose transition reads one takes the predicted cluster's marginal, and
+the counts a plan learns for its transition read its own-parent levels jointly; a parent that
+is an own parent of two clusters keeps the mean-field step and counts.
+
+*The planner's predictive.* A switching modality's predictive weighs a (component, modality
+mode) pair by `q(z)` times `q(c | z)` summed over the configurations that mode reads, times the
+beliefs of the modality's parents outside the factor's own; the predictive entropy, the
+conditional entropy, the utility and the state information gain read that pair table. With the
+factor selected and an own parent unselected in a partial selection, the selected entropy is a
+guaranteed bracket rather than a value.
+
+*A sampled collapse* draws a cluster's component, then its configuration from that component's
+`q(c | z)`, then the state; clusters sharing a parent draw in factor order, a later one given the
+levels already drawn.
+
+*Cost.* Against the positional form, inference is 1.04 to 1.42 times the time on the shapes
+measured (4 to 32 components, 2 to 16 configurations, state dimension 2 to 16, one belief and
+batches of 16 and 64, with and without an outside parent), prediction and policy scoring
+within a few percent, temporary memory within about 1.2 times. Under `"runnalls"`, and for a
+factor with no mode parents of its own, nothing changes.
+
+*Not carried yet.* The description format holds neither `mixture_surplus` nor a prior in
+banks, and a composite system takes a surplus of zero; `mixture_k` must still be a multiple of
+the configuration count; a tabular modality's learned counts read the product of its parents'
+marginals.
 
 ## Out of scope (phase 2+)
 

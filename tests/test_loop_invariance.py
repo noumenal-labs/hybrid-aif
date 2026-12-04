@@ -354,15 +354,13 @@ def test_a_categorical_observation_given_as_a_list_is_refused_with_a_sentence():
     system.infer_states(params, obs)  # the array form still runs
 
 
-def test_a_mixture_prior_below_the_budget_costs_one_extra_trace_unless_padded():
-    """``initial_priors`` returns the declared mixture, whose component count is below
-    ``mixture_k`` while every later tick's priors carry ``mixture_k``: the first tick traces the
-    smaller structure. Padding the mixture to ``mixture_k`` first (as the other models'
-    loops do) makes the loop one trace."""
+def test_a_mode_aligned_mixture_prior_comes_in_the_form_the_loop_carries():
+    """``initial_priors`` returns a mixture factor with mode parents as the mode-joint belief of
+    ``mixture_k`` components that every later tick's priors are, so the loop is one trace with
+    no padding, as it is with the padding the other models' loops apply."""
     (system, params), _ = _switching()
     counts, first, pushed, _ = run_loop(system, params)
-    assert counts["infer_states"] == 2
-    assert signature(first)[0] == signature(pushed)[0]
-    assert signature(first) != signature(pushed)
+    assert counts["infer_states"] == 1
+    assert signature(first) == signature(pushed)
     padded, *_ = run_loop(system, params, pad_mixtures=True)
     assert padded["infer_states"] == 1

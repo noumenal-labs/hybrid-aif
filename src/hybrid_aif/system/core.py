@@ -727,8 +727,8 @@ class System(eqx.Module):
     - planning and the objective: ``policy_len``, ``planner``, ``gamma``, ``decomposition``,
       ``epistemic``, ``terms``, ``scoring``, ``branch_on``, ``planning_belief``, ``feedback``,
       and ``sophisticated`` (the alternative syntax for ``branch_on`` and ``plan_learning``);
-    - inference: ``num_iters``, ``mixture_k``, ``mixture_schedule``, ``plan_learning``,
-      ``recognition``, ``external_inputs``;
+    - inference: ``num_iters``, ``mixture_k``, ``mixture_schedule``, ``mixture_surplus``,
+      ``plan_learning``, ``recognition``, ``external_inputs``;
     - learning: ``readings``, ``reduction_period``, ``reduction_pairs``;
     - provenance: ``subsystems``.
 
@@ -803,6 +803,15 @@ class System(eqx.Module):
     mixture_schedule: Literal["runnalls", "mode_aligned"] = eqx.field(
         static=True, default="runnalls"
     )
+    #: Under ``"mode_aligned"``, the extra slots per configuration a mixture factor held jointly
+    #: with its own mode parents (a :class:`~hybrid_aif.distributions.ModeMixtureGaussian`)
+    #: keeps when it is reduced to ``mixture_k`` after a grow, before the merge across
+    #: configurations (:func:`~hybrid_aif.distributions.mode_mixture.reduce_mode_mixture`'s
+    #: ``per_configuration`` is ``ceil(mixture_k / M) + mixture_surplus``). ``0``, the default,
+    #: keeps each configuration's own ``mixture_k / M`` slots; a surplus lets the merge across
+    #: configurations, under the joint cost on the state and the mode tables, take the place of
+    #: merges within one. A non-negative int.
+    mixture_surplus: int = eqx.field(static=True, default=0)
     #: The learnable tables a plan reads as learned within the plan: carried through the planning
     #: scan as working counts, seeded from the posterior the plan starts from and absorbing each
     #: imagined step's expected count statistic (the model's joint over child and parents), so a
@@ -1403,7 +1412,14 @@ class System(eqx.Module):
         self.controls = tuple(node[f] for f in owners)
 
     def __check_init__(self) -> None:
-        """Validate the name counts, the control nodes, ``epistemic`` and ``branch_on``."""
+        """Validate the name counts, the control nodes, ``mixture_surplus``, ``epistemic`` and
+        ``branch_on``."""
+        surplus = self.mixture_surplus
+        if isinstance(surplus, bool) or not isinstance(surplus, int | np.integer) or surplus < 0:
+            raise ValueError(
+                f"mixture_surplus must be a non-negative int (extra slots per configuration "
+                f"before the merge across configurations), got {surplus!r}"
+            )
         n_controls = len(self.controls)
         for what, names, count, kind in (
             ("state_names", self.state_names, len(self.B_deps) - n_controls, "state factor"),
@@ -2744,7 +2760,19 @@ class System(eqx.Module):
         #  in the dtype the first tick's posterior takes (the widest of the model's tables and
         #  initial priors), so a filter over a model of mixed dtypes keeps one dtype from the start
         dtype = jnp.promote_types(table_dtype(params), tree_float_dtype(out))
-        return tuple(widened(b, dtype) for b in out)
+        out = [widened(b, dtype) for b in out]
+        if self.mixture_schedule == "mode_aligned" and self._is_hybrid(params):
+            #  a factor held jointly with its own mode parents starts in the form the library
+            #  carries it
+            clusters = _hybrid.mode_cluster_parents(
+                self._B, self._families(params), self.mixture_schedule
+            )
+            for f, own in enumerate(clusters):
+                if own:
+                    out[f] = _hybrid.canonical_cluster(
+                        out[f], tuple(out[g] for g in own), self.mixture_k, self.mixture_surplus
+                    )
+        return tuple(out)
 
     def _families(self, params: SystemParams) -> tuple[str, ...]:
         params = self._p(params)

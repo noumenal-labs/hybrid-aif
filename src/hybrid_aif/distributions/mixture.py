@@ -419,6 +419,7 @@ def _runnalls_merge(
     parallel: int = 1,
     extra_cost=None,
     extra_width: int = 0,
+    slot_order: bool = False,
 ):
     """Runnalls merge core: n components -> the k live slots, dead slots dropped.
 
@@ -440,7 +441,9 @@ def _runnalls_merge(
     Runnalls' cost is, so that decisions stay gauge-invariant. Through it ``aux`` steers the
     merges; without it ``aux`` never does, and the call is the one without ``aux``.
     ``extra_width`` is how many floats per pair the term holds at once
-    (:func:`_initial_pair_costs`).
+    (:func:`_initial_pair_costs`). The k surviving slots are
+    returned in descending weight, or with ``slot_order`` in their slot order (a merge keeps the
+    lower slot of the pair).
     """
     n = log_w.shape[0]
     covs = chols @ jnp.swapaxes(chols, -1, -2)
@@ -484,7 +487,11 @@ def _runnalls_merge(
     log_w, means, covs, ld, alive, cost, aux = lax.fori_loop(
         0, n - k, body, (log_w, means, covs, ld, alive, cost, aux)
     )
-    top_lw, top_idx = lax.top_k(log_w, k)
+    if slot_order:
+        top_idx = jnp.argsort(~alive, stable=True)[:k]
+        top_lw = log_w[top_idx]
+    else:
+        top_lw, top_idx = lax.top_k(log_w, k)
     if aux is None:
         return top_lw + offset, means[top_idx], covs[top_idx]
     return top_lw + offset, means[top_idx], covs[top_idx], jax.tree.map(lambda a: a[top_idx], aux)

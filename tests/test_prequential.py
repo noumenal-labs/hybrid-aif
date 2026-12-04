@@ -255,7 +255,7 @@ def test_a_mode_aligned_mixture_beside_a_tabular_channel_is_exact_by_enumeration
     emission = H.LinearGaussianObservation(H=MF.H, c=MF.C, noise=MF.R_CHOL)
     params = MF.make_params(likelihood={"y": emission, "o": _A_O})
     y, o = 0.8, 2
-    priors = {"mode": MF.MODE_PRIOR, "x": MF.X_PRIOR}
+    priors = {"mode": MF.MODE_PRIOR, "x": MF.X_BANKS}
     obs = {"y": jnp.asarray([y]), "o": jnp.asarray(o)}
     _, detail = system.infer_states(params, obs, priors=priors, detail=True)
     w = np.asarray(jax.nn.softmax(MF.X_PRIOR.log_weights), np.float64)
