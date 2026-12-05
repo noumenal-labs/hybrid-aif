@@ -808,7 +808,9 @@ class System(eqx.Module):
     #: keeps when it is reduced to ``mixture_k`` after a grow, before the merge across
     #: configurations (:func:`~hybrid_aif.distributions.mode_mixture.reduce_mode_mixture`'s
     #: ``per_configuration`` is ``ceil(mixture_k / M) + mixture_surplus``). ``0``, the default,
-    #: keeps each configuration's own ``mixture_k / M`` slots; a surplus lets the merge across
+    #: keeps each configuration's own ``mixture_k / M`` slots when ``M`` divides ``mixture_k``
+    #: (otherwise ``ceil(mixture_k / M)``, then merged across configurations down to
+    #: ``mixture_k``, the joint cost choosing the merges); a surplus lets the merge across
     #: configurations, under the joint cost on the state and the mode tables, take the place of
     #: merges within one. A non-negative int.
     mixture_surplus: int = eqx.field(static=True, default=0)

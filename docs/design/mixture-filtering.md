@@ -288,10 +288,18 @@ batches of 16 and 64, with and without an outside parent), prediction and policy
 within a few percent, temporary memory within about 1.2 times. Under `"runnalls"`, and for a
 factor with no mode parents of its own, nothing changes.
 
+*A budget the configurations do not divide.* `mixture_k` need not be a multiple of `M`, and may
+be below it. Each configuration keeps `ceil(mixture_k / M) + mixture_surplus` slots and the
+merge across configurations brings the belief to `mixture_k`, which keeps the total mass, the
+mean and covariance of the state and the joint over the parents (each merge holds the
+weight-average `q(c | z)`); a configuration's own moments are kept only while nothing merges
+across configurations. A belief records banks only when `M` divides its component count, so
+with such a budget the switching update never takes its in-order path and runs the ordinary
+merge every tick.
+
 *Not carried yet.* The description format holds neither `mixture_surplus` nor a prior in
-banks, and a composite system takes a surplus of zero; `mixture_k` must still be a multiple of
-the configuration count. A tabular modality's learned counts read the joint the factor holds
-of those of its parents that are the factor's own mode parents (`learn`, from the tick's
+banks, and a composite system takes a surplus of zero. A tabular modality's learned counts
+read the joint the factor holds of those of its parents that are the factor's own mode parents (`learn`, from the tick's
 posterior), times the beliefs of its other parents; a parent that is an own parent of two
 factors enters with the first, and a transition table's counts still pair the previous tick's
 marginals with this tick's.

@@ -138,10 +138,22 @@ def test_default_schedule_is_runnalls_and_backward_compatible():
     np.testing.assert_array_equal(np.asarray(g_default.upper), np.asarray(g_explicit.upper))
 
 
-def test_mode_aligned_validation_fires_when_k_not_multiple_of_M():
+def test_mode_aligned_takes_a_budget_the_modes_do_not_divide():
+    """``mixture_k = 3`` over two modes: the policies score finite, and a prediction holds three
+    components with the mode's predicted belief and the mean and covariance of ``x`` of a budget
+    large enough that nothing merges (each merge keeps them)."""
     full = demo.POLICIES[..., None]
-    with pytest.raises(ValueError, match="mode_aligned.*multiple of 2"):
-        _sys("mode_aligned", 3).score_policies(demo.PARAMS, _initial(), full)
+    g = total(_sys("mode_aligned", 3).score_policies(demo.PARAMS, _initial(), full))
+    assert np.all(np.isfinite(np.asarray(g.lower))) and np.all(np.isfinite(np.asarray(g.upper)))
+    action = {"a_mode": jnp.asarray(demo.POLICIES[2][0], jnp.int32)}
+    odd, wide = (
+        _sys("mode_aligned", k).update_empirical_prior(demo.PARAMS, _initial(), action)
+        for k in (3, 8)
+    )
+    assert odd["x"].num_components == 3
+    np.testing.assert_allclose(odd["mode"].probs, wide["mode"].probs, rtol=0, atol=1e-6)
+    np.testing.assert_allclose(odd["x"].mean(), wide["x"].mean(), rtol=0, atol=1e-5)
+    np.testing.assert_allclose(odd["x"].cov(), wide["x"].cov(), rtol=0, atol=1e-5)
 
 
 def test_mode_aligned_update_empirical_prior_keeps_static_K_and_mode_blocks():

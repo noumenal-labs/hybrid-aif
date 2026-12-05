@@ -8,7 +8,8 @@ under Runnalls' cost plus the tables' mass-weighted divergence from their merge.
 the merge core's extra pair cost (absent, it is the merge it was; built a block of source
 components at a time like Runnalls' own), the cost against its definition, the reduction with
 no surplus against the mode-aligned reduction bit for bit, fewer slots than configurations and
-budgets that are not a multiple of them (mass, moments and mode joint kept), the compaction's
+budgets that are not a multiple of them (mass, moments and mode joint kept, banks recorded only
+when the configurations divide the budget), the compaction's
 dropped mass, dead slots and zero table entries (finite gradients), ``float32`` under ``jit``,
 ``vmap``, the conversion back to banks, and the compiled memory of a plausible size.
 """
@@ -34,6 +35,7 @@ from hybrid_aif.inference.mode_mixture import (
     configuration_moments,
     grow_mode_mixture_prediction,
     grow_mode_mixture_switching,
+    grown_mode_mixture,
     mode_joint_log_probs,
 )
 
@@ -205,6 +207,32 @@ def test_a_budget_below_or_off_the_configuration_count_keeps_mass_moments_and_mo
     )
     table = np.exp(np.asarray(red.mode_log_probs))
     np.testing.assert_allclose(table.sum(-1), 1.0, rtol=0, atol=1e-13)
+
+
+@pytest.mark.parametrize(("k", "banked"), [(9, 0), (8, 1)])
+def test_padding_to_a_budget_records_banks_only_when_the_configurations_divide_it(k, banked):
+    """Eight grown candidates over two configurations, recorded in banks, padded to the budget
+    with nothing merged: a budget of 9 cannot give each configuration an equal block of slots,
+    so the result records no banks; a budget of 8 can, and records them. Either way the mass,
+    the moments and the mode joint are the grown belief's."""
+    m = MixtureGaussian(
+        log_weights=jnp.log(jnp.full(8, 1 / 8)),
+        means=jnp.arange(8.0)[:, None],
+        chols=jnp.broadcast_to(jnp.eye(1), (8, 1, 1)),
+    )
+    g = grown_mode_mixture(m, (2,))
+    red, folded = reduce_mode_mixture(g, k, grow_layout=True)
+    assert red.num_components == k and red.banked_parents == banked
+    assert float(folded) == 0.0
+    np.testing.assert_allclose(float(jax.nn.logsumexp(red.log_weights)), 0.0, atol=1e-14)
+    np.testing.assert_allclose(np.asarray(red.mean()), np.asarray(g.mean()), rtol=0, atol=1e-13)
+    np.testing.assert_allclose(np.asarray(red.cov()), np.asarray(g.cov()), rtol=0, atol=1e-13)
+    np.testing.assert_allclose(
+        np.exp(np.asarray(mode_joint_log_probs(red))),
+        np.exp(np.asarray(mode_joint_log_probs(g))),
+        rtol=0,
+        atol=1e-13,
+    )
 
 
 def test_stage_two_merges_by_the_joint_cost():

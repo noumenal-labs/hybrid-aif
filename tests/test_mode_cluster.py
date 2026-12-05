@@ -843,12 +843,13 @@ def _filter_system(mixture_k, reads):
     return system, params
 
 
+@pytest.mark.parametrize("mixture_k", [32, 33])
 @pytest.mark.parametrize("reads", [(), (0,)], ids=["non-switching", "switching"])
-def test_a_multi_tick_filter_matches_the_exact_filter(reads):
+def test_a_multi_tick_filter_matches_the_exact_filter(reads, mixture_k):
     """Three ticks of infer and predict from a correlated mode-joint prior, ``mixture_k`` large
-    enough that nothing live merges: the parent's beliefs, the factor's moments and every tick's
-    evidence are the exact filter's (A6, B)."""
-    system, params = _filter_system(32, reads)
+    enough that nothing live merges (a multiple of the two configurations or not): the parent's
+    beliefs, the factor's moments and every tick's evidence are the exact filter's (A6, B)."""
+    system, params = _filter_system(mixture_k, reads)
     prior_x = ModeMixtureGaussian(
         log_weights=jnp.log(jnp.asarray([0.5, 0.2, 0.3])),
         means=jnp.asarray([[-0.5], [0.4], [1.0]]),
@@ -1699,3 +1700,113 @@ def test_a_plain_prior_beyond_the_slots_enters_reduced_within_each_configuration
     for a, b in zip(jax.tree.leaves((got, d_got)), jax.tree.leaves((want, d_want)), strict=True):
         np.testing.assert_array_equal(np.asarray(a), np.asarray(b))
     assert float(d_got.folded_mass["m0"]) == 0.0
+
+
+# ------------------------------------------------- a budget the configurations do not divide
+
+
+def _kept(post, detail, model):
+    """The quantities every reduction keeps, against the enumeration: every factor's marginal,
+    the total log evidence and ``-free_energy``, ``x``'s mean and covariance, and each own
+    configuration's mass (the parents' joint)."""
+    exact = _exact(model)
+    for name, want in zip(NAMES, exact["marginals"], strict=False):
+        np.testing.assert_allclose(post[name].probs, want, rtol=0, atol=TOL)
+    total = sum(float(v) for v in detail.log_evidence.values() if v is not None)
+    np.testing.assert_allclose(total, exact["log_ev"], rtol=0, atol=TOL)
+    np.testing.assert_allclose(float(-detail.free_energy), exact["log_ev"], rtol=0, atol=TOL)
+    mean, cov = _moments(post["x"])
+    np.testing.assert_allclose(mean, exact["mean"], rtol=0, atol=TOL)
+    np.testing.assert_allclose(cov, exact["cov"], rtol=0, atol=TOL)
+    mass = np.asarray(configuration_moments(post["x"])[0])
+    for o, (want_mass, _, _) in exact["by_conf"].items():
+        np.testing.assert_allclose(mass[o], want_mass, rtol=0, atol=TOL)
+    for leaf in jax.tree.leaves(post):
+        assert not np.any(np.isnan(np.asarray(leaf)))
+
+
+def test_a_gaussian_prior_with_three_slots_over_two_configurations_is_exact():
+    """A Gaussian prior, a two-level own parent and ``mixture_k`` 3: the configurations cannot
+    each own an equal block of slots, so no banks are recorded, and with nothing to merge every
+    quantity is the enumeration's; an absent modality leaves the parent at its prior."""
+    rng = np.random.default_rng(51)
+    q_a = np.array([0.35, 0.65])
+    model = Model(
+        sizes=(2,),
+        beliefs=[q_a],
+        own=(0,),
+        w=np.ones(1),
+        tables=q_a[None],
+        mu=np.array([[0.4]]),
+        chol=np.array([[[0.8]]]),
+    )
+    model.modalities = [_lg((0,), model.sizes, 1, rng)]
+    prior = Gaussian(loc=jnp.asarray([0.4]), chol=jnp.asarray([[0.8]]))
+    post, _ = _check(model, mixture_k=3, prior=prior)
+    assert post["x"].num_components == 3 and post["x"].banked_parents == 0
+    system, params, priors = _system(model, mixture_k=3, prior=prior)
+    absent, _ = system.infer_states(
+        params, _observations(model), priors=priors, present={"m0": jnp.asarray(False)}
+    )
+    np.testing.assert_allclose(absent["a"].probs, q_a, rtol=0, atol=TOL)
+
+
+@pytest.mark.parametrize("k", [13, 37])
+def test_two_own_parents_with_a_budget_they_do_not_divide_and_room_to_spare(k):
+    """Two own parents (six configurations), a non-switching then a switching modality, and a
+    budget that is not a multiple of six but leaves every live candidate a slot: every quantity,
+    each configuration's moments included, is the enumeration's."""
+    model = _model((2, 3), (0, 1), 2, rng=np.random.default_rng(7))
+    model.modalities = [
+        _lg((), model.sizes, 1, np.random.default_rng(8)),
+        _lg((1,), model.sizes, 1, np.random.default_rng(9)),
+    ]
+    post, _ = _check(model, mixture_k=k)
+    assert post["x"].num_components == k
+
+
+@pytest.mark.parametrize(
+    ("sizes", "own", "k"), [((2,), (0,), 1), ((2, 3), (0, 1), 4), ((2, 3), (0, 1), 7)]
+)
+def test_a_budget_that_merges_across_configurations_keeps_what_merges_keep(sizes, own, k):
+    """Fewer slots than configurations, or a budget off their multiple with more live candidates
+    than slots: the merge across configurations keeps the parents' posteriors, the evidence, the
+    mean and covariance of ``x`` and each configuration's mass, all the enumeration's."""
+    if len(sizes) == 1:
+        model = _model(sizes, own, 2, rng=np.random.default_rng(41))
+        model.modalities = [_lg((0,), model.sizes, 1, np.random.default_rng(42))]
+    else:
+        model = _model(sizes, own, 2, rng=np.random.default_rng(7))
+        model.modalities = [
+            _lg((), model.sizes, 1, np.random.default_rng(8)),
+            _lg((1,), model.sizes, 1, np.random.default_rng(9)),
+        ]
+    post, detail = _infer(model, mixture_k=k)
+    assert post["x"].num_components == k and post["x"].banked_parents == 0
+    _kept(post, detail, model)
+
+
+@pytest.mark.parametrize("k", [3, 7])
+def test_a_budget_off_the_multiple_under_jit_then_predicted_and_updated_again(k):
+    """Two own parents and a budget off their multiple: the tick under ``jit`` is the eager one,
+    and a prediction then a second tick from it hold ``k`` components with finite moments and
+    each parent's belief normalised."""
+    model = _model((2, 3), (0, 1), 2, rng=np.random.default_rng(7))
+    model.modalities = [
+        _lg((), model.sizes, 1, np.random.default_rng(8)),
+        _lg((1,), model.sizes, 1, np.random.default_rng(9)),
+    ]
+    system, params, priors = _system(model, mixture_k=k)
+    obs = _observations(model)
+    eager = system.infer_states(params, obs, priors=priors, detail=True)
+    traced = jax.jit(lambda o: system.infer_states(params, o, priors=priors, detail=True))(obs)
+    for a, b in zip(jax.tree.leaves(eager), jax.tree.leaves(traced), strict=True):
+        np.testing.assert_allclose(np.asarray(a), np.asarray(b), rtol=0, atol=1e-12)
+    pred = system.update_empirical_prior(params, eager[0], {})
+    again, _ = system.infer_states(params, obs, priors=pred, detail=True)
+    for belief in (pred, again):
+        assert belief["x"].num_components == k
+        mean, cov = _moments(belief["x"])
+        assert np.all(np.isfinite(mean)) and np.all(np.isfinite(cov))
+        for name in "ab":
+            np.testing.assert_allclose(float(belief[name].probs.sum()), 1.0, atol=TOL)

@@ -349,22 +349,39 @@ def test_the_mode_parent_must_precede_and_the_shape_must_count_it():
     )
     with pytest.raises(ValueError, match=r"innovations parent_shape \(1,\) != \(2,\)"):
         system.update_empirical_prior(wrong, system.initial_priors(wrong), {"a_u": jnp.zeros(D)})
-    #  mode_aligned needs mixture_k a multiple of the mode count
-    odd = System(
-        B_deps=((0,), (0, 2), ()),
-        controls=(2,),
-        action_names=("a_u",),
-        control_names=("u",),
-        state_names=("mode", "x"),
-        policy_len=1,
-        mixture_k=3,
-        mixture_schedule="mode_aligned",
+
+
+def test_a_budget_the_modes_do_not_divide_keeps_the_predicted_moments():
+    """``mixture_k = 3`` over two modes: the switched map's prediction holds three components,
+    and its mass, the mean and covariance of ``x`` and the mode's predicted belief are those of
+    a budget large enough that nothing merges (each merge keeps them)."""
+    _, params = _continuous("nonlinear")
+    params = dataclasses.replace(
+        params,
+        likelihood={},
+        initial_state_prior={**params.initial_state_prior, "x": _prior(3)},
     )
-    p3 = dataclasses.replace(
-        bare, initial_state_prior={**params.initial_state_prior, "x": _prior(3)}
-    )
-    with pytest.raises(ValueError, match="multiple of 2"):
-        odd.update_empirical_prior(p3, odd.initial_priors(p3), {"a_u": jnp.zeros(D)})
+    action = {"a_u": jnp.asarray([0.3, -0.6])}
+
+    def predict(k):
+        system = System(
+            B_deps=((0,), (0, 2), ()),
+            controls=(2,),
+            action_names=("a_u",),
+            control_names=("u",),
+            state_names=("mode", "x"),
+            policy_len=1,
+            mixture_k=k,
+            mixture_schedule="mode_aligned",
+        )
+        return system.update_empirical_prior(params, system.initial_priors(params), action)
+
+    odd, wide = predict(3), predict(12)
+    assert odd["x"].num_components == 3
+    np.testing.assert_allclose(float(jax.nn.logsumexp(odd["x"].log_weights)), 0.0, atol=1e-6)
+    np.testing.assert_allclose(odd["mode"].probs, wide["mode"].probs, rtol=0, atol=1e-6)
+    np.testing.assert_allclose(odd["x"].mean(), wide["x"].mean(), rtol=0, atol=1e-5)
+    np.testing.assert_allclose(odd["x"].cov(), wide["x"].cov(), rtol=0, atol=1e-5)
 
 
 def test_the_mixture_step_without_a_mode_is_the_per_component_step():

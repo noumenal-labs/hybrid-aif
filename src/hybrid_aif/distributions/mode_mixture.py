@@ -639,10 +639,11 @@ def reduce_mode_mixture(
     set_aside)``, or ``(reduced, set_aside, aux)`` with ``aux``, ``set_aside`` the normalised
     mass the reduction handled outside its Runnalls merges: dropped by the compaction (``keep``)
     or folded past ``live_cap``; zero without either. The result records banks over the grouping
-    parents (``banked_parents``) only when three things hold: the caller vouches with
+    parents (``banked_parents``) only when four things hold: the caller vouches with
     ``grow_layout`` that slot ``s`` is a candidate of group ``s % G`` (a layout the function cannot
     verify; the grows of :mod:`hybrid_aif.inference.mode_mixture` leave it), the input records
-    banks over at least the grouping parents, and stage two does not run; otherwise ``0``.
+    banks over at least the grouping parents, stage two does not run, and ``k`` is a multiple of
+    ``G`` (each group then owns ``k / G`` slots); otherwise ``0``.
     Log-weights normalised. Batch axes broadcast through; the
     initial merge costs are built a block of source components at a time
     (:func:`~hybrid_aif.distributions.mixture._initial_pair_costs`).
@@ -672,7 +673,12 @@ def reduce_mode_mixture(
     stage_two = n_groups * min(s, n_g) > k
     group_count = len(grown.parent_sizes) if group_parents is None else group_parents
     banked = (
-        group_count if grow_layout and grown.banked_parents >= group_count and not stage_two else 0
+        group_count
+        if grow_layout
+        and grown.banked_parents >= group_count
+        and not stage_two
+        and k % n_groups == 0
+        else 0
     )
     reduced = _rebuild(grown, out, grown.batch_shape, banked)
     dropped = dropped.reshape(grown.batch_shape)

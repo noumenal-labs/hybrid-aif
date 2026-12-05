@@ -551,21 +551,6 @@ def validate_structure(
             "Runnalls budget) must be set"
         )
 
-    if mixture_schedule == "mode_aligned":
-        for f, fam in enumerate(families):
-            if fam != MIXTURE:
-                continue
-            modes = 1
-            for d in B_deps[f]:
-                modes *= D[d].num_levels
-            if mixture_k % modes != 0:
-                raise ValueError(
-                    f"mixture_schedule='mode_aligned': factor {facs[f]!r} grows through "
-                    f"M={modes} modes, so System.mixture_k={mixture_k} must be a multiple "
-                    f"of {modes} (each mode owns mixture_k//M slots); set mixture_k to a "
-                    f"multiple of {modes}"
-                )
-
     fam_count = len(families)
 
     def family_of(p: int) -> str:
@@ -846,14 +831,16 @@ def canonical_cluster(
     settled: its :class:`~hybrid_aif.distributions.ModeMixtureGaussian` (:func:`as_mode_cluster`)
     at exactly ``k`` components (:func:`~hybrid_aif.inference.mode_mixture.fit_mode_mixture`).
 
-    Without surplus this is the invariant every later step keeps: the belief lies in banks over
-    its own mode parents (``banked_parents``), each component's table one-hot on them and no
-    configuration holding mass in more than ``k / M`` components (its slots). A prediction and a
-    switching update reduce to it, a non-switching update and discrete evidence keep it. A belief
-    not known to satisfy it (a plain prior read as independent of the modes, a mode-joint belief
-    built by hand) is split into its (component, configuration) pairs and brought to it by
-    Runnalls within each configuration. With a surplus the merge across configurations mixes
-    the tables, so nothing is recorded (``banked_parents`` 0)."""
+    Without surplus and with ``k`` a multiple of ``M`` this is the invariant every later step
+    keeps: the belief lies in banks over its own mode parents (``banked_parents``), each
+    component's table one-hot on them and no configuration holding mass in more than ``k / M``
+    components (its slots). A prediction and a switching update reduce to it, a non-switching
+    update and discrete evidence keep it. With ``k`` not a multiple of ``M`` nothing is recorded:
+    the configurations cannot each own ``k / M`` slots, and a reduction past the budget merges
+    across them. A belief not known to satisfy it (a plain prior read as independent of the
+    modes, a mode-joint belief built by hand) is split into its (component, configuration)
+    pairs and brought to it by Runnalls within each configuration. With a surplus the merge
+    across configurations mixes the tables, so nothing is recorded (``banked_parents`` 0)."""
     cluster = fit_mode_mixture(as_mode_cluster(q, own), k, surplus)
     if surplus and cluster.banked_parents:
         cluster = ModeMixtureGaussian(
