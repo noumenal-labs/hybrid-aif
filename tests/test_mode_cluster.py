@@ -1810,3 +1810,251 @@ def test_a_budget_off_the_multiple_under_jit_then_predicted_and_updated_again(k)
         assert np.all(np.isfinite(mean)) and np.all(np.isfinite(cov))
         for name in "ab":
             np.testing.assert_allclose(float(belief[name].probs.sum()), 1.0, atol=TOL)
+
+
+# ------------------------------------------ a mixture factor read through a cluster's parents
+
+
+def _leaf_case(seq, seed, kv=2, mixture_k=24, sizes=(2, 2, 3)):
+    """``x`` holds its own parents (a, b); ``c`` (3 levels) is outside it; ``v`` is a mixture of
+    ``kv`` components with no mode parents of its own. ``seq`` lists linear-Gaussian modalities
+    as (factor, reads), in declaration order. Returns the system, params, priors, data and an
+    exact enumeration over (``x``'s component, ``v``'s component, every categorical level),
+    ``exact(present)``: each categorical marginal, the log evidence, and the mean and variance of
+    ``x`` and of ``v``."""
+    rng = np.random.default_rng(seed)
+    model = _model(sizes, (0, 1), 2, rng=rng)
+    wv, mv, vv = rng.dirichlet(np.full(kv, 3.0)), rng.normal(size=kv), rng.uniform(0.3, 0.6, kv)
+    mods = [(fac, _lg(reads, sizes, 1, rng)) for fac, reads in seq]
+    idx = {"x": 3, "v": 4}
+    system = System(
+        A_deps=tuple((idx[f], *m["reads"]) for f, m in mods),
+        B_deps=((), (), (), (0, 1), ()),
+        controlled=(False,) * 5,
+        policy_len=1,
+        mixture_k=mixture_k,
+        mixture_schedule="mode_aligned",
+        modality_names=tuple(f"m{i}" for i in range(len(mods))),
+        state_names=("a", "b", "c", "x", "v"),
+    )
+    likelihood = {}
+    for i, (_, m) in enumerate(mods):
+        rs = tuple(sizes[g] for g in m["reads"])
+        likelihood[f"m{i}"] = LinearGaussianObservation(
+            H=jnp.asarray(m["H"]).reshape(*rs, 1, 1),
+            c=jnp.asarray(m["c"]).reshape(*rs, 1),
+            noise=jnp.asarray(m["R"]).reshape(*rs, 1, 1),
+        )
+
+    def innovations(shape):
+        return ConditionalGaussian(
+            loc=jnp.zeros((*shape, 1)),
+            chol=jnp.broadcast_to(0.1 * jnp.eye(1), (*shape, 1, 1)),
+            parent_ndims=len(shape),
+        )
+
+    transition = {
+        n: ConditionalCategorical(log_table=jnp.log(jnp.full((k, 1), 1.0 / k)), parent_ndims=1)
+        for n, k in zip("abc", sizes, strict=True)
+    }
+    transition["x"] = LinearGaussianTransition(F=jnp.eye(1), innovations=innovations((2, 2)))
+    transition["v"] = LinearGaussianTransition(F=jnp.eye(1), innovations=innovations((1,)))
+    priors = {
+        n: Categorical.from_probs(jnp.asarray(b)) for n, b in zip("abc", model.beliefs, strict=True)
+    }
+    priors["x"] = _prior(model)
+    priors["v"] = MixtureGaussian(
+        log_weights=jnp.log(jnp.asarray(wv)),
+        means=jnp.asarray(mv)[:, None],
+        chols=jnp.asarray(np.sqrt(vv))[:, None, None],
+    )
+    params = SystemParams(
+        likelihood=likelihood,
+        transition=transition,
+        initial_state_prior=priors,
+        obs_targets={},
+        state_targets={},
+        terminal_targets={},
+    )
+    obs = {f"m{i}": jnp.asarray(m["y"]) for i, (_, m) in enumerate(mods)}
+
+    def exact(present=None):
+        present = [True] * len(mods) if present is None else present
+        total, marg = 0.0, [np.zeros(s) for s in sizes]
+        moments = {"x": np.zeros(2), "v": np.zeros(2)}
+        for zx, zv, cfg in itertools.product(range(len(model.w)), range(kv), _configs(sizes)):
+            p = model.w[zx] * model.tables[zx, cfg[0] * sizes[1] + cfg[1]]
+            p *= model.beliefs[2][cfg[2]] * wv[zv]
+            if p == 0:
+                continue
+            branch = {"x": [model.mu[zx, 0], model.chol[zx, 0, 0] ** 2], "v": [mv[zv], vv[zv]]}
+            for (fac, m), on in zip(mods, present, strict=True):
+                if not on:
+                    continue
+                rs = tuple(sizes[g] for g in m["reads"])
+                j = int(np.ravel_multi_index(tuple(cfg[g] for g in m["reads"]), rs)) if rs else 0
+                h, c, r, y = m["H"][j, 0, 0], m["c"][j, 0], m["R"][j, 0, 0], m["y"][0]
+                mu, v = branch[fac]
+                s = h * h * v + r * r
+                p *= np.exp(-0.5 * (y - h * mu - c) ** 2 / s) / np.sqrt(2 * np.pi * s)
+                gain = v * h / s
+                branch[fac] = [mu + gain * (y - h * mu - c), v - gain * h * v]
+            total += p
+            for g in range(len(sizes)):
+                marg[g][cfg[g]] += p
+            for f in "xv":
+                moments[f] += p * np.array([branch[f][0], branch[f][1] + branch[f][0] ** 2])
+        out = {"marginals": [mg / total for mg in marg], "log_ev": np.log(total)}
+        for f in "xv":
+            mean = moments[f][0] / total
+            out[f] = (mean, moments[f][1] / total - mean**2)
+        return out
+
+    return system, params, priors, obs, exact
+
+
+def _leaf_errors(system, post, detail, exact):
+    """Each discrepancy against the enumeration, by name: every categorical marginal,
+    ``-free_energy``, the mean and variance of ``x`` and of ``v``, and the largest gap between
+    ``x``'s marginal for a parent and that parent's belief (``agree``)."""
+    errs = {
+        n: float(np.max(np.abs(np.asarray(post[n].probs) - want)))
+        for n, want in zip("abc", exact["marginals"], strict=True)
+    }
+    errs["-F"] = abs(float(-detail.free_energy) - exact["log_ev"])
+    for f in "xv":
+        mean, cov = _moments(post[f])
+        errs[f"{f} mean"] = abs(mean[0] - exact[f][0])
+        errs[f"{f} var"] = abs(cov[0, 0] - exact[f][1])
+    errs["agree"] = _agreement(system, post)
+    return errs
+
+
+def _leaf_check(seq, seed, present=None, **kw):
+    system, params, priors, obs, exact = _leaf_case(seq, seed, **kw)
+    post, detail = _infer_with(system, params, obs, priors, present=present)
+    errs = _leaf_errors(system, post, detail, exact())
+    assert type(post["v"]) is MixtureGaussian
+    assert post["v"].num_components == system.mixture_k
+    return errs
+
+
+@pytest.mark.parametrize(
+    "seq",
+    [
+        (("v", (0,)), ("x", (1,))),
+        (("v", (0,)), ("x", ())),
+        (("v", (0, 2)), ("x", (1,))),
+        (("v", (0, 1)), ("x", ())),
+        (("v", (1, 0)), ("x", (0,))),
+    ],
+    ids=["v~a then x~b", "v~a then x", "v~(a,c) then x~b", "v~(a,b) then x", "v~(b,a) then x~a"],
+)
+def test_later_evidence_on_the_cluster_reaches_a_factor_read_through_its_parents(seq):
+    """``v``, with no mode parents of its own, is read by a modality switching on parents ``x``
+    holds (one own parent, an own and an outside one, or both own parents in either order), and
+    a later modality on ``x`` moves them: ``v`` stays held with the modality's parents for the
+    rest of the tick and takes ``x``'s joint over them at the end, so ``v``'s mean and variance,
+    every parent, ``x``'s moments and ``-free_energy`` are the exact joint's, and ``x``'s
+    marginals agree with the parents' beliefs."""
+    errs = _leaf_check(seq, 20 + len(seq[0][1]) + 3 * len(seq[1][1]))
+    assert max(errs.values()) < TOL, errs
+
+
+@pytest.mark.parametrize(
+    "seq",
+    [
+        (("v", (0,)), ("v", ())),
+        (("v", (0,)), ("x", (1,)), ("v", ())),
+        (("x", ()), ("v", (0, 2)), ("x", (1,)), ("v", ())),
+    ],
+    ids=["v~a then v", "v~a, x~b, then v", "x, v~(a,c), x~b, then v"],
+)
+def test_later_evidence_on_the_factor_reaches_the_cluster_parents(seq):
+    """A plain linear-Gaussian modality on ``v`` after the switching one (with evidence on ``x``
+    before and in between, in two cases): ``v`` first takes ``x``'s joint over the switching
+    modality's parents, then ``x`` takes ``v``'s, so the parents, both factors' moments and
+    ``-free_energy`` are the exact joint's."""
+    errs = _leaf_check(seq, 40 + len(seq))
+    assert max(errs.values()) < TOL, errs
+
+
+def test_traced_presence_of_the_switching_and_the_later_modality_on_the_factor():
+    """The switching modality on ``v`` and the later plain one on it, each present or absent
+    under a run-time flag inside ``jit``, with a modality on ``x`` between: every combination is
+    the exact joint of the modalities present, and the absent switching modality under a flag
+    gives the statically absent one's numbers."""
+    seq = (("v", (0,)), ("x", (1,)), ("v", ()))
+    system, params, priors, obs, exact = _leaf_case(seq, 61)
+    run = jax.jit(
+        lambda f0, f2: _infer_with(system, params, obs, priors, present={"m0": f0, "m2": f2})
+    )
+    for f0, f2 in itertools.product((True, False), repeat=2):
+        post, detail = run(jnp.asarray(f0), jnp.asarray(f2))
+        errs = _leaf_errors(system, post, detail, exact([f0, True, f2]))
+        assert max(errs.values()) < TOL, (f0, f2, errs)
+    static, _ = _infer_with(system, params, obs, priors, present={"m0": False})
+    traced, _ = run(jnp.asarray(False), jnp.asarray(True))
+    for name in ("a", "b", "c"):
+        np.testing.assert_allclose(static[name].probs, traced[name].probs, rtol=0, atol=1e-12)
+    np.testing.assert_allclose(_moments(static["v"])[0], _moments(traced["v"])[0], atol=1e-12)
+
+
+@pytest.mark.parametrize(
+    "seq",
+    [(("v", (0,)), ("v", (1,))), (("v", (0,)), ("x", (1,)), ("v", (1,)), ("v", ()))],
+    ids=["v~a then v~b", "v~a, x~b, v~b, then v"],
+)
+def test_a_second_switching_modality_on_the_factor_drops_the_first_joint(seq):
+    """A second switching modality on ``v`` closes the first one's joint with ``v`` (``v`` takes
+    ``x``'s joint, then is a plain mixture) before its own update: the posterior is then an
+    approximation, so only what stays exact is asserted: ``c``, which nothing reads, is its
+    prior's, every parent agrees with ``x``'s marginal, and every number is finite."""
+    system, params, priors, obs, exact = _leaf_case(seq, 80 + len(seq))
+    post, detail = _infer_with(system, params, obs, priors)
+    errs = _leaf_errors(system, post, detail, exact())
+    assert errs["c"] < TOL and errs["agree"] < 1e-12, errs
+    assert type(post["v"]) is MixtureGaussian
+    assert np.isfinite(float(detail.free_energy))
+    for leaf in jax.tree.leaves(post):
+        assert np.all(np.isfinite(np.asarray(leaf)[np.asarray(leaf) != -np.inf]))
+
+
+def test_a_factor_read_through_both_parents_over_the_budget_keeps_what_merges_keep():
+    """``v`` of three components read through both own parents of ``x`` (twelve pairs) with a
+    budget of eight: the pairs merge as a plain mixture's reduction merges them, each merged
+    component holding its members' weight-averaged table. With nothing later, the parents,
+    ``-free_energy`` and ``v``'s mean and covariance (the merge keeps them) are the exact joint's;
+    with a later modality on ``x``, the parents, ``x``'s moments and ``-free_energy`` still are,
+    since the merge keeps ``v``'s joint over the parents."""
+    errs = _leaf_check((("v", (0, 1)),), 11, kv=3, mixture_k=8)
+    assert max(errs.values()) < TOL, errs
+    errs = _leaf_check((("v", (0, 1)), ("x", ())), 11, kv=3, mixture_k=8)
+    kept = ("a", "b", "c", "-F", "x mean", "x var", "agree")
+    assert max(errs[k] for k in kept) < TOL, errs
+
+
+def test_a_tick_with_a_leaf_is_differentiable_and_maps_over_a_batch():
+    """``-free_energy`` and ``v``'s mean, after a switching modality on ``v``, one on ``x`` and a
+    plain one on ``v``, have finite gradients with respect to the data that match a central
+    difference; and the tick mapped over two data sets is each set's own tick."""
+    seq = (("v", (0,)), ("x", (1,)), ("v", ()))
+    system, params, priors, obs, _ = _leaf_case(seq, 91)
+
+    def tick(shift):
+        moved = {k: v + shift for k, v in obs.items()}
+        post, detail = system.infer_states(params, moved, priors=priors, detail=True)
+        w = jax.nn.softmax(post["v"].log_weights)
+        return jnp.stack([detail.free_energy, w @ post["v"].means[:, 0]])
+
+    grad = np.asarray(jax.jacrev(tick)(jnp.asarray(0.0)))
+    h = 1e-5
+    central = np.asarray((tick(jnp.asarray(h)) - tick(jnp.asarray(-h))) / (2 * h))
+    assert np.isfinite(grad).all()
+    np.testing.assert_allclose(grad, central, rtol=1e-5, atol=1e-7)
+    batch = {k: jnp.stack([v, v + 0.4]) for k, v in obs.items()}
+    mapped = jax.vmap(lambda o: system.infer_states(params, o, priors=priors)[0])(batch)
+    for i in range(2):
+        one, _ = system.infer_states(params, {k: v[i] for k, v in batch.items()}, priors=priors)
+        for a, b in zip(jax.tree.leaves(mapped), jax.tree.leaves(one), strict=True):
+            np.testing.assert_allclose(np.asarray(a)[i], np.asarray(b), rtol=0, atol=1e-12)

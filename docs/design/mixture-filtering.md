@@ -98,10 +98,13 @@ For an LG modality observing a mixture-carried factor:
   total is the Bethe approximation's value (docs/design/message-passing.md, M2), and before
   that it depends on the count; a discrete modality
   between two factors neither of which a cluster owns, which is the mean-field sweep's; a
-  mixture factor with no mode parents of its own read by a modality that switches on a
-  cluster's parents, whose own moments do not take later evidence on those parents; and any
-  reduction that merges live components (D2). This is the integrated-evidence-up boundary
-  message the brief calls "the duct tape that is the product".
+  mixture factor with no mode parents of its own read by a second switching modality in one
+  tick, whose joint with the first one's parents is dropped before the second update (one
+  switching modality on such a factor, read through a cluster's parents, is exact on a tree
+  with later evidence on either side: the note of 2026-12-03, *A factor read through a
+  cluster's parents*; a factor read through parents no cluster holds is updated as before that
+  note); and any reduction that merges live components (D2). This is the
+  integrated-evidence-up boundary message the brief calls "the duct tape that is the product".
 - the `NotImplementedError` remains only for genuinely unsupported
   shapes: mixture evidence under `runnalls` scheduling (alignment lost —
   the error says to declare `mode_aligned`), and non-LG modalities on
@@ -282,11 +285,37 @@ guaranteed bracket rather than a value.
 `q(c | z)`, then the state; clusters sharing a parent draw in factor order, a later one given the
 levels already drawn.
 
+*A factor read through a cluster's parents.* A mixture factor `v` with no mode parents of its
+own, read by a switching modality whose parents `u` include parents a cluster holds, is a leaf
+of that cluster (the first holding one of them, the others appended to its table) for the rest
+of the tick. The switching update weighs each (component, configuration of `u`) pair by `q(z)`
+times the cluster's joint over `u` times the pair's likelihood, and the cluster takes the
+per-configuration evidence. `v` then holds a `ModeMixtureGaussian` over `u`, each pair one
+component with the one-hot table at its configuration, brought to `mixture_k` by the plain
+mixture's reduction with each merged component's `q(u | z)` the weight-average of its members'
+(which keeps `v`'s joint over `u`); the pair also keeps a separator, the joint over `u` the two
+last agreed on. The leaf and the cluster are two cliques of a junction tree joined by `u`, and
+every message between them is the ratio of a new joint over `u` to the separator, which then
+becomes the separator (the Hugin form). Before a later update of `v` (a non-switching
+modality, a neural one, a recognition measurement) the cluster absorbs its moved parents and
+`v`'s tables take the ratio of the cluster's joint to the separator; after it the cluster takes
+the ratio of `v`'s joint to the separator and publishes. At the end of the tick, after the
+closing exchange and before the appended parents are summed out, `v` takes the cluster's joint
+once more and its table is summed out, so it leaves the tick a plain mixture of `mixture_k`
+components. With nothing to merge, the parents, both factors' moments and the evidence are
+then the exact joint's on a tree, with later linear-Gaussian evidence on either side
+(`tests/test_mode_cluster.py`, against enumeration); when nothing later reaches either side
+the result is the one the factor had when it was made a plain mixture at once. A second switching modality on `v` in
+the same tick first closes the leaf (the cluster's joint, then the table summed out), so the
+second update reads a plain mixture and the joint of `v` with the first modality's parents is
+dropped: an approximation. A factor read through parents no cluster holds takes no table.
+
 *Cost.* Against the positional form, inference is 1.04 to 1.42 times the time on the shapes
 measured (4 to 32 components, 2 to 16 configurations, state dimension 2 to 16, one belief and
 batches of 16 and 64, with and without an outside parent), prediction and policy scoring
 within a few percent, temporary memory within about 1.2 times. Under `"runnalls"`, and for a
-factor with no mode parents of its own, nothing changes.
+factor with no mode parents of its own, nothing changes, except that a leaf (above) carries its
+table and separator through the rest of the tick.
 
 *A budget the configurations do not divide.* `mixture_k` need not be a multiple of `M`, and may
 be below it. Each configuration keeps `ceil(mixture_k / M) + mixture_surplus` slots and the
@@ -298,11 +327,13 @@ with such a budget the switching update never takes its in-order path and runs t
 merge every tick.
 
 *Not carried yet.* The description format holds neither `mixture_surplus` nor a prior in
-banks, and a composite system takes a surplus of zero. A tabular modality's learned counts
-read the joint the factor holds of those of its parents that are the factor's own mode parents (`learn`, from the tick's
-posterior), times the beliefs of its other parents; a parent that is an own parent of two
-factors enters with the first, and a transition table's counts still pair the previous tick's
-marginals with this tick's.
+banks, and `describe` refuses a System with either. `mixture_surplus` is one setting for a
+System, as `mixture_k` and `mixture_schedule` are, so merged components must declare one value
+and cannot give their own factors different ones. A tabular modality's learned counts
+read the joint the factor holds of those of its parents that are the factor's own mode
+parents (`learn`, from the tick's posterior), times the beliefs of its other parents; a
+parent that is an own parent of two factors enters with the first, and a transition table's
+counts still pair the previous tick's marginals with this tick's.
 
 ## Out of scope (phase 2+)
 
