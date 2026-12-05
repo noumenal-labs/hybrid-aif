@@ -1026,7 +1026,9 @@ def merge(
       ``planning_belief``, ``feedback``) are the leaves' value where every leaf has one and
       :data:`~hybrid_aif.system.UNSET` where they differ; ``mixture_schedule`` and a non-``None``
       ``mixture_k`` are shared by one belief carry and must agree. Each leaf's own are
-      ``Subsystem.config``.
+      ``Subsystem.config``. ``mixture_surplus`` is shared the same way: the components that
+      carry a belief (every one but a black box) must declare one value, which is the
+      composite's and every view's.
     - A leaf's ``policy_prior``, ``precision``, ``durations`` and scoring parameters are
       ``SystemParams.parts[<leaf>]`` (present when it holds any); the composite states none of
       them, and :func:`~hybrid_aif.composition.joint.joint_planner` composes them.
@@ -2156,6 +2158,16 @@ def _assemble(
             "by the whole belief carry, so declare one value"
         )
     mixture_schedule = next(iter(schedules.values()))
+    #  a black box carries no belief, so its surplus is inert, as its configuration is
+    surpluses = {
+        name: s.mixture_surplus for name, s in subsystems.items() if not s._only_ports
+    } or {name: s.mixture_surplus for name, s in subsystems.items()}
+    if len(set(surpluses.values())) > 1:
+        raise ValueError(
+            f"merged Systems disagree on mixture_surplus: {surpluses}. The surplus is one "
+            "setting for every mixture factor of the belief carry, so declare one value"
+        )
+    mixture_surplus = next(iter(surpluses.values()))
     column = {k: n_states + j for j, k in enumerate(live)}
     B_deps = tuple(tuple(i if kind == "state" else column[i] for kind, i in ps) for ps in parents)
     pad = ((),) * len(live)
@@ -2170,6 +2182,7 @@ def _assemble(
         terms=tuple(t for t in dict.fromkeys(terms) if t.partition(":")[0] not in owned_terms),
         mixture_k=next(iter(mixture_ks), None),
         mixture_schedule=mixture_schedule,
+        mixture_surplus=mixture_surplus,
         D_deps=None if all(not d for d in D_deps) else (*D_deps, *pad),
         H_deps=None if all(not h for h in H_deps) else (*H_deps, *pad),
         C_deps=tuple(C_deps),
@@ -2942,6 +2955,7 @@ def subsystem(
         epistemic=False,
         mixture_k=configured("mixture_k"),
         mixture_schedule=configured("mixture_schedule"),
+        mixture_surplus=composite.mixture_surplus,
         scoring=leaf["scoring"] if leaf is not None else (),
         D_deps=None if all(not d for d in D_deps) else (*D_deps, *pad),
         H_deps=None if all(not h for h in H_deps) else (*H_deps, *pad),

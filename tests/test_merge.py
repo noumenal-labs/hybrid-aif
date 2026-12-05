@@ -32,7 +32,14 @@ import pytest
 
 from hybrid_aif import Categorical, ConditionalCategorical
 from hybrid_aif.composition import joint_planner
-from hybrid_aif.composition.merge import Clamp, Link, merge, namespaced_key, resolved_epistemic
+from hybrid_aif.composition.merge import (
+    Clamp,
+    Link,
+    merge,
+    namespaced_key,
+    resolved_epistemic,
+    subsystem,
+)
 from hybrid_aif.reference.envs.tmaze import CENTRE, CUE
 from hybrid_aif.system import System, SystemParams
 from tests.test_h_deps import _high, _low
@@ -558,6 +565,32 @@ def test_policy_prior_of_the_wrong_size_raises():
 
 
 # --------------------------------------------------------------------- metadata
+
+
+def test_the_mixture_surplus_is_shared_by_the_merge_and_must_agree():
+    """``mixture_surplus`` is one setting for the whole belief carry, as ``mixture_k`` and
+    ``mixture_schedule`` are: components that agree give the composite and each component's view
+    their value, and components that differ are refused."""
+    (agent, ap), (world, wp) = agent_and_world()
+    bindings = [DRIVE, *OBSERVATION_BINDINGS]
+
+    def with_surplus(a: int, w: int):
+        return merge(
+            {
+                "agent": dataclasses.replace(agent, mixture_surplus=a),
+                "world": dataclasses.replace(world, mixture_surplus=w),
+            },
+            {"agent": ap, "world": wp},
+            bindings,
+        )
+
+    assert merged()[0].mixture_surplus == 0
+    composite, cp = with_surplus(2, 2)
+    assert composite.mixture_surplus == 2
+    view, _ = subsystem(composite, cp, "agent")
+    assert view.mixture_surplus == 2
+    with pytest.raises(ValueError, match=r"disagree on mixture_surplus: .*'agent': 2.*'world': 0"):
+        with_surplus(2, 0)
 
 
 def test_subsystems_metadata_records_the_control_nodes():

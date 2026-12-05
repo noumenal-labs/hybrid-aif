@@ -837,6 +837,17 @@ def test_describe_writes_a_constant_array_as_its_scalar(models):
     assert written == {"ref": "arrays.npz#x_transition_F"}
 
 
+def test_a_mixture_surplus_has_no_document_form_and_is_refused(models):
+    """``mixture_surplus`` (extra slots per mode configuration before the merge across
+    configurations) is not written by this version, so a System declaring one is refused and
+    not described as one without it."""
+    system, params = models["hybrid_switching"]
+    assert system.mixture_surplus == 0
+    describe(system, params, arrays="inline")
+    with pytest.raises(DescriptionError, match=r"mixture_surplus=2 .*no document form"):
+        describe(dataclasses.replace(system, mixture_surplus=2), params, arrays="inline")
+
+
 def test_a_document_from_another_major_version_is_refused(tmaze_doc):
     tmaze_doc[D.KEY] = "1.0"
     with pytest.raises(DescriptionError, match=r"description version 1.0"):

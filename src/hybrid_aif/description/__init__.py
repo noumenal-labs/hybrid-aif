@@ -2018,6 +2018,12 @@ def _write_configuration(
     if system.feedback is not None:
         planning["feedback"] = system.feedback
     out: dict[str, Any] = {"planning": planning}
+    if system.mixture_surplus:
+        raise DescriptionError(
+            f"configuration.inference: mixture_surplus={system.mixture_surplus} (extra slots per "
+            "mode configuration before the merge across configurations) has no document form in "
+            f"version {VERSION}; describe the System with mixture_surplus=0"
+        )
     inference = {
         "iterations": int(system.num_iters),
         "mixture_k": system.mixture_k,
