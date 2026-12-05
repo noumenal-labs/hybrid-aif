@@ -18,6 +18,7 @@ is merged unless a test says so, so the comparisons hold at 1e-9 under 64-bit mo
 import dataclasses
 import itertools
 
+import equinox as eqx
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -38,6 +39,7 @@ from hybrid_aif.factors import (
     LinearGaussianObservation,
     LinearGaussianObservationMNIW,
     LinearGaussianTransition,
+    Recognition,
 )
 from hybrid_aif.inference.mode_mixture import configuration_moments, mode_joint_log_probs
 from hybrid_aif.objectives import continuous
@@ -1815,36 +1817,104 @@ def test_a_budget_off_the_multiple_under_jit_then_predicted_and_updated_again(k)
 # ------------------------------------------ a mixture factor read through a cluster's parents
 
 
-def _leaf_case(seq, seed, kv=2, mixture_k=24, sizes=(2, 2, 3)):
+def _linear_head(reads, sizes, rng):
+    """A frozen ``MLPConditional`` over the factor and the categorical parents ``reads`` whose
+    head is linear in its inputs with a constant scale (no hidden layer, the scale's weights
+    zero), and the same model in :func:`_lg`'s form: ``H`` one gain for every configuration, ``c``
+    the bias plus the one-hot weights of the configuration, ``R`` the scale."""
+    dims = (1, *(sizes[g] for g in reads))
+    net = MLPConditional.from_shapes(
+        dims, 1, key=jax.random.PRNGKey(3), depth=0, frozen=True, dtype=jnp.float64
+    )
+    w = rng.normal(size=sum(dims)) * 0.6
+    w[0] += 1.0
+    bias = np.array([rng.normal() * 0.5, rng.uniform(-1.0, 0.0)])
+    net = eqx.tree_at(lambda n: n.layers[0].weight, net, jnp.asarray(np.stack([w, 0 * w])))
+    net = eqx.tree_at(lambda n: n.layers[0].bias, net, jnp.asarray(bias))
+    offsets = np.cumsum(dims)[:-1]
+    cfgs = _configs(tuple(sizes[g] for g in reads))
+    c = np.array(
+        [[bias[0] + sum(w[o + k] for o, k in zip(offsets, cfg, strict=True))] for cfg in cfgs]
+    )
+    scale = net.min_scale + np.log1p(np.exp(bias[1]))
+    return net, {
+        "reads": tuple(reads),
+        "H": np.full((len(cfgs), 1, 1), w[0]),
+        "c": c,
+        "R": np.full((len(cfgs), 1, 1), scale),
+        "y": rng.normal(size=1) * 0.7,
+    }
+
+
+def _rec_module():
+    """A frozen recognition module from a four-wide datum to a one-dimensional state."""
+    return MLPConditional.from_shapes(
+        (4,), 1, key=jax.random.PRNGKey(5), width=6, depth=1, frozen=True, init_scale=0.5
+    )
+
+
+def _leaf_case(seq, seed, kv=2, mixture_k=24, sizes=(2, 2, 3), recognition=False):
     """``x`` holds its own parents (a, b); ``c`` (3 levels) is outside it; ``v`` is a mixture of
-    ``kv`` components with no mode parents of its own. ``seq`` lists linear-Gaussian modalities
-    as (factor, reads), in declaration order. Returns the system, params, priors, data and an
-    exact enumeration over (``x``'s component, ``v``'s component, every categorical level),
-    ``exact(present)``: each categorical marginal, the log evidence, and the mean and variance of
-    ``x`` and of ``v``."""
+    ``kv`` components with no mode parents of its own. ``seq`` lists modalities as (factor,
+    reads), linear-Gaussian, or (factor, reads, "neural"), a linear neural head
+    (:func:`_linear_head`), in declaration order. With ``recognition`` a modality ``img`` on
+    ``v`` is covered by a recognition entry measuring ``v``, which the enumeration takes as a last
+    linear-Gaussian modality on ``v`` with the module's mean as datum and its scale as noise.
+    Returns the system, params, priors, data and an exact enumeration over (``x``'s component,
+    ``v``'s component, every categorical level), ``exact(present)``: each categorical marginal,
+    the log evidence, and the mean and variance of ``x`` and of ``v``."""
     rng = np.random.default_rng(seed)
     model = _model(sizes, (0, 1), 2, rng=rng)
     wv, mv, vv = rng.dirichlet(np.full(kv, 3.0)), rng.normal(size=kv), rng.uniform(0.3, 0.6, kv)
-    mods = [(fac, _lg(reads, sizes, 1, rng)) for fac, reads in seq]
+    mods, nets = [], {}
+    for i, (fac, reads, *kind) in enumerate(seq):
+        if kind == ["neural"]:
+            nets[i], m = _linear_head(reads, sizes, rng)
+        else:
+            m = _lg(reads, sizes, 1, rng)
+        mods.append((fac, m))
     idx = {"x": 3, "v": 4}
+    names = [f"m{i}" for i in range(len(mods))]
+    deps = [(idx[f], *m["reads"]) for f, m in mods]
+    img = jnp.asarray(rng.normal(size=4))
+    if recognition:
+        names.append("img")
+        deps.append((4,))
     system = System(
-        A_deps=tuple((idx[f], *m["reads"]) for f, m in mods),
+        A_deps=tuple(deps),
         B_deps=((), (), (), (0, 1), ()),
         controlled=(False,) * 5,
         policy_len=1,
         mixture_k=mixture_k,
         mixture_schedule="mode_aligned",
-        modality_names=tuple(f"m{i}" for i in range(len(mods))),
+        modality_names=tuple(names),
         state_names=("a", "b", "c", "x", "v"),
+        recognition=(Recognition("v", ("obs:img",)),) if recognition else (),
     )
     likelihood = {}
     for i, (_, m) in enumerate(mods):
+        if i in nets:
+            likelihood[f"m{i}"] = nets[i]
+            continue
         rs = tuple(sizes[g] for g in m["reads"])
         likelihood[f"m{i}"] = LinearGaussianObservation(
             H=jnp.asarray(m["H"]).reshape(*rs, 1, 1),
             c=jnp.asarray(m["c"]).reshape(*rs, 1),
             noise=jnp.asarray(m["R"]).reshape(*rs, 1, 1),
         )
+    enumerated = list(mods)
+    if recognition:
+        likelihood["img"] = MLPConditional.from_shapes(
+            (1,), 4, key=jax.random.PRNGKey(6), width=6, depth=1, frozen=True, dtype=jnp.float64
+        )
+        loc, scale = (np.asarray(a) for a in _rec_module().diag_moments((img,)))
+        rec = {
+            "reads": (),
+            "H": np.ones((1, 1, 1)),
+            "c": np.zeros((1, 1)),
+            "R": scale[None, :, None],
+        }
+        enumerated.append(("v", {**rec, "y": loc}))
 
     def innovations(shape):
         return ConditionalGaussian(
@@ -1875,11 +1945,15 @@ def _leaf_case(seq, seed, kv=2, mixture_k=24, sizes=(2, 2, 3)):
         obs_targets={},
         state_targets={},
         terminal_targets={},
+        recognition={"v": _rec_module()} if recognition else {},
     )
     obs = {f"m{i}": jnp.asarray(m["y"]) for i, (_, m) in enumerate(mods)}
+    if recognition:
+        obs["img"] = img
 
     def exact(present=None):
         present = [True] * len(mods) if present is None else present
+        present = [*present, *([True] * (len(enumerated) - len(mods)))]
         total, marg = 0.0, [np.zeros(s) for s in sizes]
         moments = {"x": np.zeros(2), "v": np.zeros(2)}
         for zx, zv, cfg in itertools.product(range(len(model.w)), range(kv), _configs(sizes)):
@@ -1888,7 +1962,7 @@ def _leaf_case(seq, seed, kv=2, mixture_k=24, sizes=(2, 2, 3)):
             if p == 0:
                 continue
             branch = {"x": [model.mu[zx, 0], model.chol[zx, 0, 0] ** 2], "v": [mv[zv], vv[zv]]}
-            for (fac, m), on in zip(mods, present, strict=True):
+            for (fac, m), on in zip(enumerated, present, strict=True):
                 if not on:
                     continue
                 rs = tuple(sizes[g] for g in m["reads"])
@@ -2002,22 +2076,154 @@ def test_traced_presence_of_the_switching_and_the_later_modality_on_the_factor()
 
 @pytest.mark.parametrize(
     "seq",
-    [(("v", (0,)), ("v", (1,))), (("v", (0,)), ("x", (1,)), ("v", (1,)), ("v", ()))],
-    ids=["v~a then v~b", "v~a, x~b, v~b, then v"],
+    [
+        (("v", (0,)), ("v", (0,))),
+        (("v", (0,)), ("v", (0,)), ("x", (1,)), ("v", ())),
+        (("v", (0,)), ("v", (0, 1))),
+        (("v", (1, 0)), ("v", (0, 2)), ("x", ())),
+        (("v", (0,)), ("v", (1,))),
+        (("v", (0,)), ("x", (1,)), ("v", (1,)), ("v", ())),
+        (("v", (0,)), ("v", (2,))),
+        (("v", (0,)), ("v", (2,)), ("x", (1,)), ("v", ())),
+        (("v", (0,)), ("v", (0, 1)), ("v", (2,)), ("x", ()), ("v", ())),
+        (("v", (0,)), ("x", (1,)), ("v", (1, 0)), ("v", (2, 1)), ("v", ())),
+        (("v", (0,)), ("v", (1,), "neural"), ("x", ()), ("v", ())),
+        (("v", (0,), "neural"), ("v", (0, 2), "neural"), ("x", (1,))),
+    ],
+    ids=[
+        "v~a, v~a",
+        "v~a, v~a, x~b, v",
+        "v~a, v~(a,b)",
+        "v~(b,a), v~(a,c), x",
+        "v~a, v~b",
+        "v~a, x~b, v~b, v",
+        "v~a, v~c",
+        "v~a, v~c, x~b, v",
+        "v~a, v~(a,b), v~c, x, v",
+        "v~a, x~b, v~(b,a), v~(c,b), v",
+        "v~a, neural v~b, x, v",
+        "neural v~a, neural v~(a,c), x~b",
+    ],
 )
-def test_a_second_switching_modality_on_the_factor_drops_the_first_joint(seq):
-    """A second switching modality on ``v`` closes the first one's joint with ``v`` (``v`` takes
-    ``x``'s joint, then is a plain mixture) before its own update: the posterior is then an
-    approximation, so only what stays exact is asserted: ``c``, which nothing reads, is its
-    prior's, every parent agrees with ``x``'s marginal, and every number is finite."""
-    system, params, priors, obs, exact = _leaf_case(seq, 80 + len(seq))
+def test_further_switching_modalities_on_the_factor_keep_its_joint(seq):
+    """Two or three switching modalities on ``v`` in one tick, a later one reading the same
+    parents as an earlier one, overlapping ones, others ``x`` holds, or ``c``, which no cluster
+    holds until a modality appends it, with plain evidence on either factor after in some cases
+    and linear neural heads in two: each later modality appends the parents the leaf's table
+    lacks through ``x``'s conditional and updates the joint, so every parent, both factors'
+    moments and ``-free_energy`` are the exact joint's, and ``x``'s marginals agree with the
+    parents' beliefs."""
+    errs = _leaf_check(seq, 100 + 7 * len(seq) + sum(len(m[1]) for m in seq))
+    assert max(errs.values()) < TOL, errs
+
+
+def test_a_further_switching_modality_over_the_budget_keeps_what_merges_keep():
+    """``v`` of three components read through ``a``, then through ``b`` (twelve pairs) with a
+    budget of eight: the pairs merge with weight-averaged tables, which keeps ``v``'s mean and
+    covariance and its joint over the parents. With nothing later, the parents, ``-free_energy``
+    and both factors' moments are the exact joint's; with a later modality on ``x``, the
+    parents, ``x``'s moments and ``-free_energy`` still are."""
+    errs = _leaf_check((("v", (0,)), ("v", (1,))), 12, kv=3, mixture_k=8)
+    assert max(errs.values()) < TOL, errs
+    errs = _leaf_check((("v", (0,)), ("v", (1,)), ("x", ())), 12, kv=3, mixture_k=8)
+    kept = ("a", "b", "c", "-F", "x mean", "x var", "agree")
+    assert max(errs[k] for k in kept) < TOL, errs
+
+
+def test_traced_presence_of_further_switching_modalities_on_the_factor():
+    """The first and second switching modalities on ``v`` and a later plain one on it, each
+    present or absent under a run-time flag inside ``jit``, with a modality on ``x`` after the
+    second: every combination is the exact joint of the modalities present, and the absent
+    second modality under a flag gives the statically absent one's numbers."""
+    seq = (("v", (0,)), ("v", (1, 2)), ("x", ()), ("v", ()))
+    system, params, priors, obs, exact = _leaf_case(seq, 62)
+    run = jax.jit(
+        lambda f0, f1, f3: _infer_with(
+            system, params, obs, priors, present={"m0": f0, "m1": f1, "m3": f3}
+        )
+    )
+    for f0, f1, f3 in itertools.product((True, False), repeat=3):
+        post, detail = run(jnp.asarray(f0), jnp.asarray(f1), jnp.asarray(f3))
+        errs = _leaf_errors(system, post, detail, exact([f0, f1, True, f3]))
+        assert max(errs.values()) < TOL, (f0, f1, f3, errs)
+    static, static_detail = _infer_with(system, params, obs, priors, present={"m1": False})
+    traced, traced_detail = run(jnp.asarray(True), jnp.asarray(False), jnp.asarray(True))
+    for name in ("a", "b", "c"):
+        np.testing.assert_allclose(static[name].probs, traced[name].probs, rtol=0, atol=1e-12)
+    for f in ("x", "v"):
+        for a, b in zip(_moments(static[f]), _moments(traced[f]), strict=True):
+            np.testing.assert_allclose(a, b, rtol=0, atol=1e-12)
+    np.testing.assert_allclose(
+        float(static_detail.free_energy), float(traced_detail.free_energy), rtol=0, atol=1e-12
+    )
+
+
+def test_a_tick_with_further_switching_modalities_is_differentiable_and_maps_over_a_batch():
+    """Three switching modalities on ``v``, one appending ``c``, then plain evidence on ``x``
+    and ``v``: ``-free_energy`` and ``v``'s mean have finite gradients with respect to the data
+    that match a central difference, the tick under ``jit`` is the eager one, and the tick
+    mapped over two data sets is each set's own tick."""
+    seq = (("v", (0,)), ("v", (0, 1)), ("v", (2,)), ("x", ()), ("v", ()))
+    system, params, priors, obs, _ = _leaf_case(seq, 92)
+
+    def tick(shift):
+        moved = {k: v + shift for k, v in obs.items()}
+        post, detail = system.infer_states(params, moved, priors=priors, detail=True)
+        w = jax.nn.softmax(post["v"].log_weights)
+        return jnp.stack([detail.free_energy, w @ post["v"].means[:, 0]])
+
+    grad = np.asarray(jax.jacrev(tick)(jnp.asarray(0.0)))
+    h = 1e-5
+    central = np.asarray((tick(jnp.asarray(h)) - tick(jnp.asarray(-h))) / (2 * h))
+    assert np.isfinite(grad).all()
+    np.testing.assert_allclose(grad, central, rtol=1e-5, atol=1e-7)
+    np.testing.assert_allclose(
+        np.asarray(jax.jit(tick)(jnp.asarray(0.0))),
+        np.asarray(tick(jnp.asarray(0.0))),
+        rtol=0,
+        atol=1e-12,
+    )
+    batch = {k: jnp.stack([v, v + 0.4]) for k, v in obs.items()}
+    mapped = jax.vmap(lambda o: system.infer_states(params, o, priors=priors)[0])(batch)
+    for i in range(2):
+        one, _ = system.infer_states(params, {k: v[i] for k, v in batch.items()}, priors=priors)
+        for a, b in zip(jax.tree.leaves(mapped), jax.tree.leaves(one), strict=True):
+            np.testing.assert_allclose(np.asarray(a)[i], np.asarray(b), rtol=0, atol=1e-12)
+
+
+@pytest.mark.parametrize(
+    "seq",
+    [(("v", (0,)), ("v", (), "neural")), (("v", (0,)), ("x", (1,)), ("v", (), "neural"))],
+    ids=["v~a, neural v", "v~a, x~b, neural v"],
+)
+def test_a_non_switching_neural_modality_on_the_factor_updates_the_joint(seq):
+    """A neural modality on ``v`` reading no categorical parent, its head linear (so its
+    linearisation is the model), after the switching one: the leaf's update, so the parents,
+    both factors' moments and ``-free_energy`` are the exact joint's."""
+    errs = _leaf_check(seq, 70 + len(seq))
+    assert max(errs.values()) < TOL, errs
+
+
+def test_a_recognition_measurement_on_the_factor_updates_the_joint():
+    """A recognition entry measuring ``v`` (covering a modality on ``v``) after switching
+    modalities on it and a modality on ``x``: the measurement is a linear-Gaussian update of the
+    leaf at the module's mean and scale, so the parents and both factors' moments are the exact
+    joint's with that update last, and the entry's log evidence is the joint's log evidence with
+    it less the joint's without it. The free energy carries the covered modality's expected
+    log-density and is not compared."""
+    seq = (("v", (0,)), ("x", (1,)), ("v", (1,)))
+    system, params, priors, obs, exact = _leaf_case(seq, 75, recognition=True)
     post, detail = _infer_with(system, params, obs, priors)
     errs = _leaf_errors(system, post, detail, exact())
-    assert errs["c"] < TOL and errs["agree"] < 1e-12, errs
-    assert type(post["v"]) is MixtureGaussian
-    assert np.isfinite(float(detail.free_energy))
-    for leaf in jax.tree.leaves(post):
-        assert np.all(np.isfinite(np.asarray(leaf)[np.asarray(leaf) != -np.inf]))
+    del errs["-F"]
+    assert max(errs.values()) < TOL, errs
+    _, _, _, _, without = _leaf_case(seq, 75)
+    np.testing.assert_allclose(
+        float(detail.recognition_log_evidence["recognition:v"]),
+        exact()["log_ev"] - without()["log_ev"],
+        rtol=0,
+        atol=TOL,
+    )
 
 
 def test_a_factor_read_through_both_parents_over_the_budget_keeps_what_merges_keep():

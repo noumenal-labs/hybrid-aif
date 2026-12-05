@@ -97,13 +97,12 @@ For an LG modality observing a mixture-carried factor:
   exchange, the rounds' included: the exchange is sum-product, so once it has converged the
   total is the Bethe approximation's value (docs/design/message-passing.md, M2), and before
   that it depends on the count; a discrete modality
-  between two factors neither of which a cluster owns, which is the mean-field sweep's; a
-  mixture factor with no mode parents of its own read by a second switching modality in one
-  tick, whose joint with the first one's parents is dropped before the second update (one
-  switching modality on such a factor, read through a cluster's parents, is exact on a tree
-  with later evidence on either side: the note of 2026-12-03, *A factor read through a
-  cluster's parents*; a factor read through parents no cluster holds is updated as before that
-  note); and any reduction that merges live components (D2). This is the
+  between two factors neither of which a cluster owns, which is the mean-field sweep's (a
+  mixture factor with no mode parents of its own read by one or more switching modalities
+  through a cluster's parents is exact on a tree with later evidence on either side: the note
+  of 2026-12-03, *A factor read through a cluster's parents*; a factor read through parents no
+  cluster holds is updated as before that note); and any reduction that merges live components
+  (D2). This is the
   integrated-evidence-up boundary message the brief calls "the duct tape that is the product".
 - the `NotImplementedError` remains only for genuinely unsupported
   shapes: mixture evidence under `runnalls` scheduling (alignment lost —
@@ -305,10 +304,39 @@ once more and its table is summed out, so it leaves the tick a plain mixture of 
 components. With nothing to merge, the parents, both factors' moments and the evidence are
 then the exact joint's on a tree, with later linear-Gaussian evidence on either side
 (`tests/test_mode_cluster.py`, against enumeration); when nothing later reaches either side
-the result is the one the factor had when it was made a plain mixture at once. A second switching modality on `v` in
-the same tick first closes the leaf (the cluster's joint, then the table summed out), so the
-second update reads a plain mixture and the joint of `v` with the first modality's parents is
-dropped: an approximation. A factor read through parents no cluster holds takes no table.
+the result is the one the factor had when it was made a plain mixture at once.
+
+A further switching modality on `v` in the same tick (any number of them) updates the joint
+through the same cluster. Its parents outside the cluster's table are appended to it,
+independent at their beliefs. The cluster absorbs its moved parents and `v` takes its joint.
+The parents the leaf's table lacks are then appended to that table through the cluster's
+conditional of them given the parents the table holds, so `v`'s joint over its table is the
+cluster's, and that joint becomes the separator. On a tree this is exact: the factor is
+independent of the new parents given the ones it holds. The update scores each (component,
+configuration of the leaf's table) pair under the modality mode the configuration reads. The
+pairs are brought to `mixture_k` as at the first switching update, the cluster takes the ratio
+of the new joint to the separator, and the modality's evidence includes the messages'
+normalisers. The table only grows within the tick, to every parent the switching modalities
+on `v` read. The leaf's table is extended whether or not a run-time presence flag keeps the
+update, so the factor has one shape either way. The extension carries no information, and its
+normalisers enter the tick's evidence on both branches.
+
+The Kalman conditions number the components times the modality's own modes, but the pairs
+weighed and then reduced number the components times the leaf's whole table. That table, like
+the cluster's beside it, has one configuration for every combination of levels of the distinct
+parents read in the tick, so both grow as the product of those parents' level counts: with the
+number of distinct parents, not of modalities. The leaf's table is never the larger of the two,
+since every parent in it is in the cluster's. Neither has a limit; a factor read through many
+distinct parents in one tick is the costly case, and the remedy intended is the discrete
+problem solved outside the tables (docs/design/message-passing.md, M3). With nothing to
+merge, the parents, both factors' moments and the evidence are the exact joint's for two or
+three switching modalities on `v` reading the same, overlapping or disjoint parents, a parent
+no cluster held before, and linear neural heads, with later evidence on either side
+(`tests/test_mode_cluster.py`). Over the budget, the merge keeps `v`'s moments and its joint
+over the parents, so the parents, `x`'s moments and the evidence stay exact with later evidence
+on the cluster. `v`'s own moments then drift, because a merged component's state is no longer
+independent of the cluster given its table (2e-4 on the case tested). A factor read through
+parents no cluster holds takes no table.
 
 *Cost.* Against the positional form, inference is 1.04 to 1.42 times the time on the shapes
 measured (4 to 32 components, 2 to 16 configurations, state dimension 2 to 16, one belief and

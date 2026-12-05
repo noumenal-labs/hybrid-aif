@@ -390,7 +390,8 @@ class _Clusters:
     messages between them are ratios of a new joint over ``u`` to the separator (the Hugin form):
     before a later update of ``v`` the leaf takes ``via``'s joint (:meth:`update_leaf`), after it
     ``via`` takes the leaf's, and at :meth:`close` the leaf takes ``via``'s joint once more and
-    its table is summed out.
+    its table is summed out. A later switching modality on ``v`` reading parents in ``via``'s
+    table first appends to the leaf's table those it does not hold (:meth:`grow_leaf`).
     """
 
     def __init__(self, system, families, out: list):
@@ -531,11 +532,18 @@ class _Clusters:
         which then becomes the separator, and publishes. ``present`` is as :meth:`publish` takes
         it; under a run-time flag the separator is kept where it is unset. Returns the log
         evidence with the messages' log normalisers."""
-        via, gs = self.leaves[v]
         before = self.separators[v]
-        log_norm, _ = self.begin(out, via)
+        log_norm, _ = self.begin(out, self.leaves[v][0])
         log_norm = log_norm + self._sync_leaf(out, v)
         out[v], log_ev = condition(out[v])
+        return log_ev + log_norm + self.send_leaf(out, v, before, present)
+
+    def send_leaf(self, out: list, v: int, before: Array, present=True) -> Array:
+        """After an update of leaf ``v``: its cluster takes the ratio of the leaf's new joint to
+        the separator, which then becomes the separator, and publishes. ``present`` is as
+        :meth:`publish` takes it; under a run-time flag the separator is ``before`` where it is
+        unset. Returns the message's log normaliser."""
+        via, gs = self.leaves[v]
         joint = mode_joint_log_probs(out[v])
         _, to_gs = self.joint_over(out, via, gs)
         out[via], log_send = condition_mode_mixture_discrete(
@@ -543,20 +551,43 @@ class _Clusters:
         )
         self.publish(out, via, present)
         self.separators[v] = joint if present is True else jnp.where(present, joint, before)
-        return log_ev + log_norm + log_send
+        return log_send
 
-    def close_leaf(self, out: list, v: int) -> Array:
-        """Leaf ``v`` takes its cluster's joint over its parents once more and its table is
-        summed out: ``out[v]`` is a plain mixture again, and the leaf's joint with the parents
-        is dropped. Returns the log normalisers of the messages, which belong to the tick's
-        evidence."""
-        via = self.leaves[v][0]
+    def grow_leaf(self, out: list, v: int, gs: tuple[int, ...]) -> Array:
+        """Before a switching modality reading ``gs`` (all in the cluster's table) updates leaf
+        ``v``: the cluster absorbs its parents' moved beliefs, the leaf takes its joint
+        (:meth:`_sync_leaf`), and the parents of ``gs`` the leaf's table does not hold are
+        appended to it through the cluster's conditional of them given the parents it holds, so
+        the leaf's joint over its table is the cluster's and becomes the separator. The leaf's
+        state is independent of the appended parents given the ones it holds, which on a tree of
+        cliques is the exact joint's independence. Returns the messages' log normalisers."""
+        via, held = self.leaves[v]
         log_norm, absorbed = self.begin(out, via)
         if absorbed:
             self.publish(out, via)
         log_norm = log_norm + self._sync_leaf(out, v)
-        del self.leaves[v], self.separators[v]
-        out[v] = out[v].mixture
+        new = tuple(g for g in gs if g not in held)
+        if not new:
+            return log_norm
+        joint, _ = self.joint_over(out, via, held + new)
+        n_held = math.prod(out[v].parent_sizes)
+        log_cond = _log_ratio(
+            joint.reshape(n_held, -1), self.joint_over(out, via, held)[0][:, None]
+        )
+        q = out[v]
+        table = q.mode_log_probs[:, :, None] + log_cond[None]
+        sizes = out[via].parent_sizes
+        table_of = self.parents[via]
+        out[v] = ModeMixtureGaussian(
+            log_weights=q.log_weights,
+            means=q.means,
+            chols=q.chols,
+            mode_log_probs=table.reshape(q.num_components, -1),
+            parent_sizes=(*q.parent_sizes, *(sizes[table_of.index(g)] for g in new)),
+            banked_parents=q.banked_parents,
+        )
+        self.leaves[v] = (via, held + new)
+        self.separators[v] = joint
         return log_norm
 
     def close(self, out: list) -> list[Array]:
@@ -1268,20 +1299,20 @@ def _infer_states_expected(
                 ),
             )
             obs_parents = ()
-        if obs_parents and f in clusters.leaves and present is not False:
-            #  a second switching modality on a leaf: the leaf is closed first, its joint with
-            #  the first modality's parents dropped, and the update below reads a plain mixture
-            closing_terms.append(clusters.close_leaf(out, f))
         cluster = f in clusters
+        leaf = bool(obs_parents) and f in clusters.leaves
         if cluster and obs_parents and present is not False:
             #  the parents the modality reads outside the cluster's table join it for the rest
             #  of the tick, so later evidence on the factor reaches them
             clusters.extend(out, f, obs_parents)
         # a switching modality on a factor held with no parent, whose mode parents include a
         # cluster's own parents, reads them from that cluster's joint and sends its message back
-        # into it (the first such cluster, the other mode parents appended to its table)
+        # into it (the first such cluster, the other mode parents appended to its table); on a
+        # leaf, through the leaf's cluster
         via = (
-            None
+            clusters.leaves[f][0]
+            if leaf
+            else None
             if cluster or not obs_parents or any(g >= s for g in obs_parents)
             else next(
                 (h for h, own in clusters.own.items() if any(g in own for g in obs_parents)),
@@ -1290,6 +1321,15 @@ def _infer_states_expected(
         )
         if via is not None and present is not False:
             clusters.extend(out, via, obs_parents)
+        leaf_norm = None
+        if leaf and present is not False:
+            #  the leaf's table takes the parents it does not hold before the update, whether or
+            #  not a run-time flag then keeps it, so the factor has one shape either way; the
+            #  messages' normalisers belong to the tick's evidence under either branch
+            leaf_norm = clusters.grow_leaf(out, f, obs_parents)
+            if present is not True:
+                closing_terms.append(leaf_norm)
+                leaf_norm = jnp.zeros_like(leaf_norm)
         before = None
         if present is not True:
             before = list(out)
@@ -1304,7 +1344,7 @@ def _infer_states_expected(
                         system.mixture_surplus,
                         group_parents=len(clusters.own[f]),
                     )
-                else:
+                elif not leaf:  # a leaf is at the budget already
                     before[f] = _hybrid.pad_mixture(before[f], system.mixture_k)
             if present is False:
                 out = before  # statically absent: the factors keep their priors
@@ -1315,14 +1355,20 @@ def _infer_states_expected(
             lin_H, lin_c, lin_R, _ = _observation_model(
                 system, a, m, out[f], out, priors, families, s, present
             )
-        if obs_parents and cluster:
-            #  a cluster factor: each (component, configuration of its table) pair is scored
-            #  under the modality mode the configuration reads, the pairs are reduced within
-            #  each configuration of the factor's own mode parents, and every parent in the
-            #  table takes its marginal (mixture-filtering.md, the note of 2026-11-28)
-            log_norm, _ = clusters.begin(out, f)
+        if obs_parents and (cluster or leaf):
+            #  a cluster factor or a leaf: each (component, configuration of its table) pair is
+            #  scored under the modality mode the configuration reads. A cluster's pairs are
+            #  reduced within each configuration of the factor's own mode parents and every
+            #  parent in the table takes its marginal (mixture-filtering.md, the note of
+            #  2026-11-28); a leaf's are brought to the budget as at its first switching update
+            #  and its cluster takes the message
+            if cluster:
+                log_norm, _ = clusters.begin(out, f)
+                table = clusters.parents[f]
+            else:
+                log_norm, table = leaf_norm, clusters.leaves[f][1]
+                separator = clusters.separators[f]
             q = out[f]
-            table = clusters.parents[f]
             mode_of = configuration_map(q.parent_sizes, tuple(table.index(g) for g in obs_parents))
             n_obs = math.prod(out[g].probs.shape[-1] for g in obs_parents)
             if neural:
@@ -1336,6 +1382,15 @@ def _infer_states_expected(
             )
             log_ev[m] = log_ev[m] + log_norm
             pre_reduce[m] = _by_modality_mode(grown, mode_of, n_obs)
+            if leaf:
+                pairs = MixtureGaussian(
+                    log_weights=grown.log_weights, means=grown.means, chols=grown.chols
+                )
+                out[f] = _leaf_at_budget(pairs, q.parent_sizes, system.mixture_k)
+                log_ev[m] = log_ev[m] + clusters.send_leaf(out, f, separator, present)
+                out, log_ev[m] = _present_select(present, out, before, log_ev[m])
+                evidence_terms[m] = log_ev[m]
+                continue
             n_own = len(clusters.own[f])
             n_groups = math.prod(q.parent_sizes[:n_own])
             per = -(-system.mixture_k // n_groups) + system.mixture_surplus
