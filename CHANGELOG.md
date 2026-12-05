@@ -5,6 +5,78 @@ recorded here. An entry says what to change when upgrading, where there is
 anything. What the library can do now is in `docs/capabilities.md`, and the
 decisions behind it are in `docs/design/`.
 
+## 0.27.0 (2026-12-05)
+
+Joint posterior over a mode-aligned mixture factor and its discrete parents. A mixture factor
+whose transition is selected by categorical state factors (its discrete parents), under
+`mixture_schedule="mode_aligned"`, has one joint posterior over its components, the
+configuration of those parents and its state. It was a mixture over the state beside a
+separate belief for each parent. Inference, prediction, planning and learning all read the
+joint. The record is `docs/design/mixture-filtering.md` (D3 and the notes from 2026-11-28 on).
+
+- `ModeMixtureGaussian` is the belief of such a factor: `q(z) q(c | z) q(x | z)` over a
+  component index `z`, the joint configuration `c` of the discrete parents and the state `x`.
+  The table `q(c | z)` is stored (`mode_log_probs`), where before it was implied by a
+  component's position in equal banks, one per configuration. `posteriors` and
+  `initial_priors` return it; it is a `MixtureGaussian`, and `.mixture` is the plain mixture
+  with the table summed out. `hybrid_aif.inference` exports `mode_joint_log_probs`,
+  `mode_marginals` and `configuration_moments` to read it.
+- Inference conditions on the joint. A switching modality (one whose observation model is
+  selected by discrete state factors) scores a component only under the configurations its
+  table allows, where it scored every configuration against every component: in a test case a
+  terrain posterior of [0.57, 0.43] becomes the exact [0.0003, 0.9997]. A discrete factor that
+  selects the modality's model but not the factor's transition joins the table for the tick,
+  so later evidence reaches it, and at the end of the tick every parent's belief is the
+  joint's marginal.
+- A mixture factor whose transition has no discrete parents, observed by switching modalities
+  whose models are selected by another factor's discrete parents, is represented jointly with
+  those parents for the tick, through any number of switching modalities and later evidence on
+  either factor, and is a plain mixture again at the tick's end. Where the factors and the
+  discrete factors they exchange messages with form a tree and nothing is merged, the
+  posteriors and the free energy are the exact joint's (checked against enumeration).
+- Prediction keeps the joint: a component grows into each new configuration at the parents'
+  transition read from its own configuration, where every component took the predicted
+  marginal. The planner's predictive of a switching modality, its entropies, utility and state
+  information gain weigh the same pairs.
+- A learnable tabular modality that reads two or more discrete parents of one such factor takes
+  its counts from their joint (was the product of their marginals).
+  `ConditionalDirichlet.stats` accepts one array over the parent axes in place of one belief
+  per parent.
+- `mixture_k` need not be a multiple of the number of parent configurations, and may be smaller
+  than it.
+- `System.mixture_surplus` (default 0) gives the reduction that many extra slots per
+  configuration before it merges across configurations. Systems that are merged must declare
+  one value. `describe` refuses a System with a nonzero surplus, or with a prior laid out in
+  banks: description format 0.3 has no place for either.
+- `InferenceDetail.folded_mass` reports mass the switching update had to fold because a belief
+  claimed a layout it did not have; zero for a correct belief.
+- On a loop of such factors sharing discrete parents, the messages exchanged at the end of the
+  tick are sum-product, and their normalisers now enter the reported free energy: it is the
+  Bethe value once the `num_iters` rounds have converged. The docstrings of
+  `InferenceDetail.free_energy` and `Replay.log_evidence` no longer call the value a lower
+  bound everywhere: it is exact where every update is exact, a bound where only the
+  mean-field sweep is approximate and nothing is conditioned after it, and otherwise an
+  estimate that can lie on either side. `docs/design/message-passing.md` records the
+  measurements and the decisions open on the tick's message passing.
+- The mixture reduction builds its first pair costs in blocks of about 8 MB per mixture, where
+  one broadcast computed a covariance per pair of components (about 17 GB at 64 components in
+  each of 64 configurations, dimension 16, a batch of 64). Values and gradients are bitwise
+  unchanged.
+
+Costs and limits. The table of such a factor, and of a factor observed through its parents, has
+one entry per component for every combination of levels of the distinct discrete parents read
+in a tick, with no limit. Factors joined in a loop are approximate. A reduction that merges
+components is approximate as before.
+
+Upgrading: results change for a `mode_aligned` mixture factor whose transition has discrete
+parents, and for a mixture factor observed through such parents, toward the exact joint; other
+models are unchanged. A prior for such a factor supplied as a plain mixture or a Gaussian is
+now independent of the parents (a mixture whose component count was a multiple of the
+configurations was read as laid out in banks, and a Gaussian was put in the first bank): for a
+prior in banks pass `ModeMixtureGaussian.from_banks(prior, parent_sizes)`. Code that needs a
+plain `MixtureGaussian` from a posterior takes `.mixture`. `objectives.hybrid.validate_structure`
+no longer takes `mixture_schedule`.
+
 ## 0.26.0 (2026-12-02)
 
 - jax 0.12.1 is the oldest supported version (was 0.11; the requirement is `jax>=0.12.1,<0.13`).

@@ -191,7 +191,9 @@ What the library can do, shipped only. Details: `project-brief.md` (architecture
   configuration) pairs that belief allows; a modality parent outside the factor's own joins
   the joint for the tick, so later evidence reaches it; discrete evidence tying an own parent
   to another state factor is written into the joint, not swept by mean-field; and at the end
-  of the tick every parent's belief is the joint's marginal. Where such factors and the
+  of the tick every parent's belief is the joint's marginal. A mixture factor with no mode
+  parents of its own, read by switching modalities through such a factor's parents, holds its
+  joint with them for the tick and is a plain mixture again at its end. Where such factors and the
   discrete factors they exchange messages with form a tree, the posteriors and the total
   evidence are the exact joint's; factors joined in a loop are approximate, and agree once their
   `num_iters` rounds of exchanged marginals have converged. A prior

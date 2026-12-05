@@ -416,7 +416,8 @@ switched by them, as a `LinearGaussianTransition` with per-mode `F_j` is.
   linear bank to float tolerance under both rules and both schedules (the unscented rule is
   exact for an affine map).
 - **Family.** A Gaussian prior on a switched factor makes it mixture-carried, as on the linear
-  path; `mixture_k` must be set, and a multiple of `M` under `"mode_aligned"`. The parents must
+  path; `mixture_k` must be set (any positive budget: under `"mode_aligned"` it need not be a
+  multiple of `M`, `design/mixture-filtering.md`). The parents must
   be categorical and declared earlier (the linear path's within-step ordering refusal).
 - **Inference, information gain, planning.** Nothing of their own: the mode evidence a channel
   on the factor sends to its parents (`infer_states`), the Kolchinsky–Tracey bracket of a

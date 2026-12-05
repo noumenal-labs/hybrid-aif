@@ -343,7 +343,6 @@ def _validate(
             system.mixture_k,
             mods,
             facs,
-            system.mixture_schedule,
             system._sensed_nodes(params, face),
             system._cell_grids,
         )

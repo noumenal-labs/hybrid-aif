@@ -433,7 +433,6 @@ def validate_structure(
     mixture_k: int | None,
     modality_names: tuple[str, ...],
     state_names: tuple[str, ...],
-    mixture_schedule: str = "runnalls",
     sensed: "SensedNodes | None" = None,
     cells: dict[int, Grid] | None = None,
 ) -> tuple[str, ...]:
