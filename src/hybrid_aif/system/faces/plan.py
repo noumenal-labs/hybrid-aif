@@ -565,11 +565,11 @@ def _context_without_control_risk(
             params.transition,
             system._B,
             families,
-            system.mixture_k,
-            system.mixture_schedule,
+            system._mixture_per_factor("mixture_k"),
+            system._mixture_per_factor("mixture_schedule"),
             table=system._table,
             space=space,
-            mixture_surplus=system.mixture_surplus,
+            mixture_surplus=system._mixture_per_factor("mixture_surplus"),
             conditioners=conditioners,
             present=present_mask,
             sensed=sensed,
@@ -606,7 +606,7 @@ def _context_without_control_risk(
             cells=system._cell_parents(),
             pooled=system._pooled(params),
             learning=learning,
-            mixture_schedule=system.mixture_schedule,
+            mixture_schedule=system._mixture_per_factor("mixture_schedule"),
         )
         terminal_terms_fn = _hybrid.make_terminal_terms(
             params.terminal_targets,
@@ -621,9 +621,9 @@ def _context_without_control_risk(
         init_beliefs = _hybrid.prepare_beliefs(
             beliefs,
             families,
-            system.mixture_k,
-            _hybrid.mode_cluster_parents(system._B, families, system.mixture_schedule),
-            system.mixture_surplus,
+            system._mixture_per_factor("mixture_k"),
+            system._mode_clusters(families),
+            system._mixture_per_factor("mixture_surplus"),
         )
         if system.planning_belief == "posterior":
             init_beliefs = _hybrid.pair_beliefs(init_beliefs, families, conditioners)
@@ -633,7 +633,11 @@ def _context_without_control_risk(
                 step_terms_fn,
                 terminal_terms_fn,
                 init_beliefs,
-                learning.seed(tuple(params.likelihood), tuple(params.transition), system.mixture_k),
+                learning.seed(
+                    tuple(params.likelihood),
+                    tuple(params.transition),
+                    system._mixture_per_factor("mixture_k"),
+                ),
             )
         if carry_prev:
             transition_fn, step_terms_fn, terminal_terms_fn, init_beliefs = _carry_prev(

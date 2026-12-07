@@ -201,7 +201,9 @@ What the library can do, shipped only. Details: `project-brief.md` (architecture
   joint (a component grows into each new configuration at the mode transition read from its
   own), the planner's switching predictive weighs the same pairs, and `mixture_surplus` lets
   the reduction move slots between configurations (`design/mixture-filtering.md` D3 and the
-  note of 2026-12-03).
+  note of 2026-12-03). `mixture_k`, `mixture_schedule` and `mixture_surplus` each take one value
+  or a mapping by state factor name, so each mixture-carried factor has its own budget,
+  schedule and surplus (the note *Per-factor settings*).
 - Filtering under external control: `infer_states` runs every tick
   whether or not the agent acts (operator-coexistence pattern,
   fielded).

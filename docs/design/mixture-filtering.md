@@ -355,13 +355,33 @@ with such a budget the switching update never takes its in-order path and runs t
 merge every tick.
 
 *Not carried yet.* The description format holds neither `mixture_surplus` nor a prior in
-banks, and `describe` refuses a System with either. `mixture_surplus` is one setting for a
-System, as `mixture_k` and `mixture_schedule` are, so merged components must declare one value
-and cannot give their own factors different ones. A tabular modality's learned counts
+banks, and `describe` refuses a System with either (the settings per factor: the note
+below). A tabular modality's learned counts
 read the joint the factor holds of those of its parents that are the factor's own mode
 parents (`learn`, from the tick's posterior), times the beliefs of its other parents; a
 parent that is an own parent of two factors enters with the first, and a transition table's
 counts still pair the previous tick's marginals with this tick's.
+
+*Per-factor settings.* (2026-12-05) `mixture_k`, `mixture_schedule` and `mixture_surplus` each
+take one value, which applies to every mixture-carried state factor, or a mapping by state
+factor name. A `mixture_k` mapping names every mixture-carried state factor; a
+`mixture_schedule` or `mixture_surplus` mapping may leave factors out, which take `"runnalls"`
+and 0. A name that is not a state factor is refused at construction, and one naming a state
+factor that is not mixture-carried at validation. Every reader takes the value of the factor it
+acts on, so two factors that share no parents, modalities or controls filter, predict and
+score as they would alone. The schedule is per factor because it is a choice about one belief:
+`"runnalls"` approximates the state's distribution alone, `"mode_aligned"` its joint with its
+discrete transition parents (D3), and which factors hold such a joint follows. Neither is
+the better everywhere. On the switching demo (two configurations, a state predicted through a
+plan and not conditioned) the worst error in expected free energy against the exact value is
+0.065 under `"runnalls"` at 4 components, 0.820 under `"mode_aligned"` and 0.567 with a
+surplus of 1, 2 or 4; at 8 components 0.028, 0.051 and 0.046. So the schedule is not derived
+from the model's structure, and a surplus does not stand in for `"runnalls"`. `merge` takes
+each component's values under its prefix: where the components carrying a belief declare one
+value alike the composite keeps it, otherwise it holds a mapping over its mixture-carried
+factors, and a view takes the values of its own factors. The description format holds single
+values until its next version: `describe` writes a mapping whose mixture-carried factors share
+one value as that value and refuses one whose values differ.
 
 ## Out of scope (phase 2+)
 

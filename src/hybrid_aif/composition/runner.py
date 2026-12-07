@@ -533,7 +533,7 @@ def _settled_mind(carry, like):
 
 def _canonical(system: System, params: SystemParams, beliefs: Mapping[str, Belief]) -> dict:
     """``beliefs`` in the form a planning mind carries from round to round: each state factor
-    carried as a mixture (a mode-coupled continuous factor) brought to exactly ``mixture_k``
+    carried as a mixture (a mode-coupled continuous factor) brought to exactly its ``mixture_k``
     components, padded with zero-weight ones (``pad_mixture``), so the carry has one form from
     the reset on; inference, the propagation and the reduction are invariant to the padding. A
     factor held jointly with its own mode parents is brought to the budget as its mode-joint
@@ -543,7 +543,7 @@ def _canonical(system: System, params: SystemParams, beliefs: Mapping[str, Belie
     held = system._params_in(params, "plan")
     families = system._families(held)
     names = system._table.state_names
-    own_modes = _hybrid.mode_cluster_parents(system._B, families, system.mixture_schedule)
+    own_modes = system._mode_clusters(families)
     out = dict(beliefs)
     for f, (name, family) in enumerate(zip(names, families, strict=True)):
         if family != _hybrid.MIXTURE or name not in out:
@@ -553,11 +553,11 @@ def _canonical(system: System, params: SystemParams, beliefs: Mapping[str, Belie
             out[name] = _hybrid.canonical_cluster(
                 out[name],
                 tuple(out[g] for g in own),
-                system.mixture_k,
-                system.mixture_surplus,
+                system._mixture_k_of(f),
+                system._mixture_surplus_of(f),
             )
         else:
-            out[name] = _hybrid.as_mixture(out[name], system.mixture_k)
+            out[name] = _hybrid.as_mixture(out[name], system._mixture_k_of(f))
     return out
 
 

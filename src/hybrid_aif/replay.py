@@ -327,9 +327,9 @@ def replay(
         start = _hybrid.prepare_beliefs(
             start,
             families,
-            system.mixture_k,
-            _hybrid.mode_cluster_parents(system._B, families, system.mixture_schedule),
-            system.mixture_surplus,
+            system._mixture_per_factor("mixture_k"),
+            system._mode_clusters(families),
+            system._mixture_per_factor("mixture_surplus"),
         )
     plan_keys = None if key is None else jax.random.split(key, T)
     out = _replay_core(

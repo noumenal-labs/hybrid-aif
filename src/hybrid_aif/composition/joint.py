@@ -69,7 +69,9 @@ def joint_planner(
     ``mixture_k``, ``epistemic`` and ``terms``. A field not given is the composite's value where it
     states one (the whole System's own; a nested node is the composite being planned, and a field
     stated on an enclosing composite does not reach into it), else the value every leaf of the
-    node declares; leaves that differ are refused. ``UNSET`` is refused as an argument.
+    node declares; leaves that differ are refused. ``mixture_schedule`` and ``mixture_k`` not
+    given are the composite's, which holds each state factor's value; ``mixture_surplus`` is
+    always the composite's and is not an override. ``UNSET`` is refused as an argument.
     The composite's own habit, precision, durations and scoring, where it states them, are
     authoritative; otherwise they are composed from the leaves' records.
 
@@ -166,11 +168,17 @@ def _configuration(
     config: Mapping[str, object],
 ) -> dict[str, object]:
     """Each configuration field of the joint planner: the argument, else the composite's where it
-    states one (for the whole System), else the one value the node's leaves declare."""
+    states one (for the whole System), else the one value the node's leaves declare. A mixture
+    setting (``mixture_schedule``, ``mixture_k``) is the composite's, which holds each state
+    factor's value. ``mixture_surplus`` is not a field here: the planner keeps the composite's."""
     out: dict[str, object] = {}
     for field in (*_PLANNING_FIELDS, *_CARRY_FIELDS):
         if field in config:
             out[field] = config[field]
+            continue
+        if field in _CARRY_FIELDS:
+            #  a mixture setting is per state factor, and the composite holds every factor's
+            out[field] = getattr(system, field)
             continue
         #  the composite is the node being planned: a field stated on an enclosing composite does
         #  not reach into a nested node

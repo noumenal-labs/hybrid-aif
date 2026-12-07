@@ -373,7 +373,8 @@ def _lookup(name: str, table: Mapping[str, int], what: str) -> int:
 
 #: The per-leaf configuration a leaf records (``Subsystem.config``), in order; the first group is
 #: the planning fields a composite states where its leaves agree and holds :data:`UNSET` where
-#: they differ, the second two are shared by one belief carry and must agree.
+#: they differ, the second two are the leaf's mixture settings (one value, or pairs by state
+#: factor name qualified as the composite's).
 _PLANNING_FIELDS = (
     "policy_len",
     "planner",
@@ -386,6 +387,78 @@ _PLANNING_FIELDS = (
 _CARRY_FIELDS = ("mixture_schedule", "mixture_k")
 
 
+def _mixture_settings(
+    subsystems: Mapping[str, System],
+    params: Mapping[str, SystemParams],
+    leaf_config: Mapping[str, dict],
+    state_names: Sequence[str],
+) -> dict[str, object]:
+    """The composite's ``mixture_k``, ``mixture_schedule`` and ``mixture_surplus``.
+
+    Each is one value where the components that carry a belief declare one value alike (for
+    ``mixture_k``, every leaf declaring it declares the same; a black box is inert); otherwise a
+    setting by state factor name over the composite's mixture-carried state factors, each taking
+    its own component's value under the component's prefix (a component's mixture-carried
+    factors read off its params). ``leaf_config`` is the leaves' records, a black box's left
+    out."""
+    carrying = {n: s for n, s in subsystems.items() if not s._only_ports} or dict(subsystems)
+    single = {
+        "mixture_k": {c["mixture_k"] for c in leaf_config.values()} - {None},
+        "mixture_schedule": {c["mixture_schedule"] for c in leaf_config.values()},
+        "mixture_surplus": {s.mixture_surplus for s in carrying.values()},
+    }
+    out: dict[str, object] = {}
+    per_factor: dict[str, list] | None = None
+    for field, default in (
+        ("mixture_k", None),
+        ("mixture_schedule", "runnalls"),
+        ("mixture_surplus", 0),
+    ):
+        values = single[field]
+        if len(values) <= 1 and not any(isinstance(v, tuple) for v in values):
+            out[field] = next(iter(values), default)
+            continue
+        if per_factor is None:
+            per_factor = _mixture_factors(carrying, params)
+        known = set(state_names)
+        #  with no mixture-carried factor to name, the value an unnamed factor takes
+        out[field] = (
+            tuple(
+                (qualified, value)
+                for qualified, system, f in per_factor
+                if qualified in known and (value := system._mixture_setting(field, f)) is not None
+            )
+            or default
+        )
+    return out
+
+
+def _mixture_factors(
+    carrying: Mapping[str, System], params: Mapping[str, SystemParams]
+) -> list[tuple[str, System, int]]:
+    """Every mixture-carried state factor of the components, as ``(composite name, component,
+    index in the component)``."""
+    out = []
+    for name, system in carrying.items():
+        p = system._p(params[name])
+        if system._is_amortized(p) or not system._is_hybrid(p):
+            continue
+        facs = system._table.state_names
+        for f, family in enumerate(system._families(p)):
+            if family == _hybrid.MIXTURE:
+                out.append((f"{name}{SEPARATOR}{facs[f]}", system, f))
+    return out
+
+
+def _view_setting(value, facs: Sequence[str]):
+    """A composite's mixture setting for a view holding state factors ``facs``: one value as it
+    is, a setting by state factor name restricted to the view's factors."""
+    if not isinstance(value, tuple):
+        return value
+    held = set(facs)
+    return tuple((name, v) for name, v in value if name in held)
+
+
 def _unanimous(values: Mapping[str, object]):
     """The one value a configuration field takes across leaves (``values`` is keyed by leaf), or
     :data:`~hybrid_aif.system.UNSET` where they differ."""
@@ -393,11 +466,22 @@ def _unanimous(values: Mapping[str, object]):
     return next(iter(distinct)) if len(distinct) == 1 else UNSET
 
 
+def _qualified_setting(prefix: str, value):
+    """A mixture setting under component prefix ``prefix``: one value as it is, a setting by
+    state factor name with its names qualified."""
+    if not isinstance(value, tuple):
+        return value
+    return tuple((f"{prefix}{SEPARATOR}{name}", v) for name, v in value)
+
+
 def _requalify_config(prefix: str, config: tuple) -> tuple:
-    """A leaf's configuration under a further component prefix: its selectors qualified."""
+    """A leaf's configuration under a further component prefix: its selectors and its mixture
+    settings' state factor names qualified."""
     out = []
     for key, value in config:
-        if key == "epistemic" and isinstance(value, tuple):
+        if key in _CARRY_FIELDS:
+            value = _qualified_setting(prefix, value)
+        elif key == "epistemic" and isinstance(value, tuple):
             value = tuple(namespaced_key(prefix, k) for k in value)
         elif key == "terms":
             value = tuple(namespaced_term(prefix, t) for t in value)
@@ -430,7 +514,8 @@ def _leaves(name: str, system: System, p: SystemParams, epistemic: Sequence[str]
             else tuple(epistemic)
         )
         config = (
-            *((f, getattr(system, f)) for f in (*_PLANNING_FIELDS, *_CARRY_FIELDS)),
+            *((f, getattr(system, f)) for f in _PLANNING_FIELDS),
+            *((f, _qualified_setting(name, getattr(system, f))) for f in _CARRY_FIELDS),
             ("epistemic", picked),
             ("terms", tuple(namespaced_term(name, key) for key in system.terms)),
             ("scoring", system.scoring),
@@ -1024,11 +1109,13 @@ def merge(
 
     - Planner fields (``policy_len``, ``planner``, ``gamma``, ``num_iters``, ``decomposition``,
       ``planning_belief``, ``feedback``) are the leaves' value where every leaf has one and
-      :data:`~hybrid_aif.system.UNSET` where they differ; ``mixture_schedule`` and a non-``None``
-      ``mixture_k`` are shared by one belief carry and must agree. Each leaf's own are
-      ``Subsystem.config``. ``mixture_surplus`` is shared the same way: the components that
-      carry a belief (every one but a black box) must declare one value, which is the
-      composite's and every view's.
+      :data:`~hybrid_aif.system.UNSET` where they differ. Each leaf's own are
+      ``Subsystem.config``. ``mixture_k``, ``mixture_schedule`` and ``mixture_surplus`` are per
+      state factor: where the components that carry a belief (every one but a black box)
+      declare one value alike (for ``mixture_k``, every component declaring one), the composite
+      keeps that value; otherwise each is a setting by state factor name over the composite's
+      mixture-carried state factors, each taking its component's value. A view
+      (:func:`subsystem`) takes the composite's values for its own state factors.
     - A leaf's ``policy_prior``, ``precision``, ``durations`` and scoring parameters are
       ``SystemParams.parts[<leaf>]`` (present when it holds any); the composite states none of
       them, and :func:`~hybrid_aif.composition.joint.joint_planner` composes them.
@@ -2125,12 +2212,6 @@ def _assemble(
         *(name for c in leaf_config.values() for name, _ in c["scoring"]),
         *(name for part in sp.parts.values() for name in part.scoring),
     }
-    mixture_ks = {c["mixture_k"] for c in leaf_config.values()} - {None}
-    if len(mixture_ks) > 1:
-        raise ValueError(
-            f"merged Systems declare different mixture budgets mixture_k={sorted(mixture_ks)}; "
-            "the budget is shared by the whole belief carry, so declare one value"
-        )
     #  a component of black boxes alone selects nothing (it has no variable to gain information
     #  about), at whatever depth the boxes sit
     selecting = [s for s in subsystems.values() if not s._only_ports] or [*subsystems.values()]
@@ -2151,23 +2232,7 @@ def _assemble(
         field: _unanimous({leaf: c[field] for leaf, c in leaf_config.items()})
         for field in _PLANNING_FIELDS
     }
-    schedules = {leaf: c["mixture_schedule"] for leaf, c in leaf_config.items()}
-    if len(set(schedules.values())) > 1:
-        raise ValueError(
-            f"merged Systems disagree on mixture_schedule: {schedules}. The schedule is shared "
-            "by the whole belief carry, so declare one value"
-        )
-    mixture_schedule = next(iter(schedules.values()))
-    #  a black box carries no belief, so its surplus is inert, as its configuration is
-    surpluses = {
-        name: s.mixture_surplus for name, s in subsystems.items() if not s._only_ports
-    } or {name: s.mixture_surplus for name, s in subsystems.items()}
-    if len(set(surpluses.values())) > 1:
-        raise ValueError(
-            f"merged Systems disagree on mixture_surplus: {surpluses}. The surplus is one "
-            "setting for every mixture factor of the belief carry, so declare one value"
-        )
-    mixture_surplus = next(iter(surpluses.values()))
+    mixture = _mixture_settings(subsystems, params, leaf_config, state_names)
     column = {k: n_states + j for j, k in enumerate(live)}
     B_deps = tuple(tuple(i if kind == "state" else column[i] for kind, i in ps) for ps in parents)
     pad = ((),) * len(live)
@@ -2180,9 +2245,7 @@ def _assemble(
         epistemic=epistemic,
         plan_learning=plan_learning,
         terms=tuple(t for t in dict.fromkeys(terms) if t.partition(":")[0] not in owned_terms),
-        mixture_k=next(iter(mixture_ks), None),
-        mixture_schedule=mixture_schedule,
-        mixture_surplus=mixture_surplus,
+        **mixture,
         D_deps=None if all(not d for d in D_deps) else (*D_deps, *pad),
         H_deps=None if all(not h for h in H_deps) else (*H_deps, *pad),
         C_deps=tuple(C_deps),
@@ -2953,9 +3016,15 @@ def subsystem(
         planning_belief=configured("planning_belief"),
         feedback=configured("feedback"),
         epistemic=False,
-        mixture_k=configured("mixture_k"),
-        mixture_schedule=configured("mixture_schedule"),
-        mixture_surplus=composite.mixture_surplus,
+        #  a view holding none of the factors a mapping names takes the value an unnamed one does
+        **{
+            field: _view_setting(getattr(composite, field), view_facs) or default
+            for field, default in (
+                ("mixture_k", None),
+                ("mixture_schedule", "runnalls"),
+                ("mixture_surplus", 0),
+            )
+        },
         scoring=leaf["scoring"] if leaf is not None else (),
         D_deps=None if all(not d for d in D_deps) else (*D_deps, *pad),
         H_deps=None if all(not h for h in H_deps) else (*H_deps, *pad),

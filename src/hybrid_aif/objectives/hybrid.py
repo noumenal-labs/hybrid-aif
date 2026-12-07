@@ -430,7 +430,7 @@ def validate_structure(
     B_deps: tuple[tuple[int, ...], ...],
     table: ControlTable,
     space: ControlSpace,
-    mixture_k: int | None,
+    mixture_k: "int | None | tuple",
     modality_names: tuple[str, ...],
     state_names: tuple[str, ...],
     sensed: "SensedNodes | None" = None,
@@ -543,11 +543,20 @@ def validate_structure(
                 "of its continuous control nodes, concatenated in declared order"
             )
 
-    if MIXTURE in families and mixture_k is None:
-        which = [facs[f] for f, fam in enumerate(families) if fam == MIXTURE]
+    which = [
+        facs[f]
+        for f, fam in enumerate(families)
+        if fam == MIXTURE and factor_setting(mixture_k, f) is None
+    ]
+    if which and not isinstance(mixture_k, tuple):
         raise ValueError(
             f"factor(s) {which} carry mixture beliefs, so System.mixture_k (the shared "
             "Runnalls budget) must be set"
+        )
+    if which:
+        raise ValueError(
+            f"factor(s) {which} carry mixture beliefs and System.mixture_k names no budget for "
+            "them; a mixture_k given by state factor name names every mixture-carried factor"
         )
 
     fam_count = len(families)
@@ -780,8 +789,17 @@ def as_mixture(q: Gaussian | MixtureGaussian, k: int) -> MixtureGaussian:
     return pad_mixture(q, k)
 
 
+def factor_setting(setting, f: int):
+    """A mixture setting's value for factor ``f``: ``setting`` itself when it is one value for
+    every factor, its ``f``-th entry when it is a tuple of per-node values
+    (``System._mixture_per_factor``)."""
+    return setting[f] if isinstance(setting, tuple) else setting
+
+
 def mode_cluster_parents(
-    B_deps: tuple[tuple[int, ...], ...], families: tuple[str, ...], mixture_schedule: str
+    B_deps: tuple[tuple[int, ...], ...],
+    families: tuple[str, ...],
+    mixture_schedule: "str | tuple[str, ...]",
 ) -> tuple[tuple[int, ...], ...]:
     """Per factor, the categorical factors it is held jointly with, in ``B_deps`` order, or
     ``()``: the one statement of which variables a belief holds jointly.
@@ -791,10 +809,11 @@ def mode_cluster_parents(
     is a :class:`~hybrid_aif.distributions.ModeMixtureGaussian` over its state and their joint
     configuration, each own parent keeping a categorical belief of its own that agrees with the
     cluster's marginal once the messages between them are delivered. Every other factor holds no
-    parent jointly (design: mixture-filtering.md D2, D3 and its note of 2026-12-03)."""
+    parent jointly (design: mixture-filtering.md D2, D3 and its note of 2026-12-03).
+    ``mixture_schedule`` is one schedule or one per factor (:func:`factor_setting`)."""
     return tuple(
         tuple(B_deps[f])
-        if mixture_schedule == "mode_aligned"
+        if factor_setting(mixture_schedule, f) == "mode_aligned"
         and fam == MIXTURE
         and f < len(B_deps)
         and B_deps[f]
@@ -855,20 +874,26 @@ def canonical_cluster(
 def prepare_beliefs(
     beliefs: tuple[Belief, ...],
     families: tuple[str, ...],
-    mixture_k: int | None,
+    mixture_k: "int | None | tuple",
     clusters: tuple[tuple[int, ...], ...] = (),
-    surplus: int = 0,
+    surplus: "int | tuple" = 0,
 ) -> tuple[Belief, ...]:
     """Beliefs as the planning carry: mixture-family factors at exactly ``mixture_k``; a factor
     with own mode parents in ``clusters`` (:func:`mode_cluster_parents`) as its
     :class:`~hybrid_aif.distributions.ModeMixtureGaussian` in its carried form
     (:func:`canonical_cluster`, ``surplus`` extra slots per configuration before its
-    cross-configuration merge)."""
+    cross-configuration merge). ``mixture_k`` and ``surplus`` are each one value or one per
+    factor (:func:`factor_setting`)."""
     return tuple(
         (
-            canonical_cluster(q, tuple(beliefs[g] for g in clusters[f]), mixture_k, surplus)
+            canonical_cluster(
+                q,
+                tuple(beliefs[g] for g in clusters[f]),
+                factor_setting(mixture_k, f),
+                factor_setting(surplus, f),
+            )
             if f < len(clusters) and clusters[f]
-            else as_mixture(q, mixture_k)
+            else as_mixture(q, factor_setting(mixture_k, f))
         )
         if fam == MIXTURE
         else q
@@ -1809,14 +1834,19 @@ class PlanLearning(NamedTuple):
         """The working table reader ``(slot, i)`` reads, or ``None`` (it reads frozen)."""
         return next((t for t in self.tables if (slot, i) in t.readers), None)
 
-    def seed(self, A: tuple, B: tuple, k: int | None) -> dict[str, Array]:
+    def seed(self, A: tuple, B: tuple, k: "int | None | tuple") -> dict[str, Array]:
         """The working counts a plan starts from: each table's concentration, the posterior
-        the plan starts from, broadcast to ``k`` components for a closed pair's table."""
+        the plan starts from, broadcast to the budget ``k`` of the pair's mixture-carried factor
+        (one value or one per factor, :func:`factor_setting`) for a closed pair's table."""
+        pairs = dict(self.pairs)
         out = {}
         for t in self.tables:
             slot, i = t.readers[0]
             n = (A if slot == "likelihood" else B)[i].concentration
-            out[t.key] = jnp.broadcast_to(n, (k, *n.shape)) if t.components else n
+            if t.components:
+                f = next(r for s, r in t.readers if s == "transition" and r in pairs)
+                n = jnp.broadcast_to(n, (factor_setting(k, pairs[f]), *n.shape))
+            out[t.key] = n
         return out
 
 
@@ -2102,12 +2132,12 @@ def make_transition(
     B: tuple,
     B_deps: tuple[tuple[int, ...], ...],
     families: tuple[str, ...],
-    mixture_k: int | None,
-    mixture_schedule: str = "runnalls",
+    mixture_k: "int | None | tuple",
+    mixture_schedule: "str | tuple" = "runnalls",
     *,
     table: ControlTable,
     space: ControlSpace,
-    mixture_surplus: int = 0,
+    mixture_surplus: "int | tuple" = 0,
     conditioners: tuple[Conditioner, ...] = (),
     present: Presence | None = None,
     sensed: SensedNodes | None = None,
@@ -2161,6 +2191,8 @@ def make_transition(
     ``mixture_surplus`` extra slots per configuration before its cross-configuration merge. An own
     parent of exactly one cluster whose transition reads that cluster's own parents takes the
     predicted cluster's marginal as its belief; one owned by two clusters keeps its own step.
+    ``mixture_k``, ``mixture_schedule`` and ``mixture_surplus`` are each one value or one per
+    factor (:func:`factor_setting`); a factor's step reads its own.
 
     With ``learning`` (:class:`PlanLearning`) the closure is ``transition(qs, action, working)
     -> (qs, working)``: a table learned within the plan is read through the working counts'
@@ -2190,6 +2222,16 @@ def make_transition(
     pairs = closed_pairs(declared, B_deps, families, cells)
     tables = learning.tables if learning is not None else ()
     own_modes = mode_cluster_parents(B_deps, families, mixture_schedule)
+
+    def k_of(f: int):
+        return factor_setting(mixture_k, f)
+
+    def schedule_of(f: int):
+        return factor_setting(mixture_schedule, f)
+
+    def surplus_of(f: int):
+        return factor_setting(mixture_surplus, f)
+
     # an own parent of exactly one cluster whose transition reads that cluster's own parents:
     # its predicted belief is the predicted cluster's marginal
     cluster_owner = {}
@@ -2416,11 +2458,13 @@ def make_transition(
                     else:  # T reads no old configuration: the predicted beliefs' joint
                         extra["log_weights"] = _mode_log_weights(tuple(new[i] for i in B_deps[f]))
 
-                    def reduce(grown, aux, shape=mode_shape):
+                    k_f, surplus_f = k_of(f), surplus_of(f)
+
+                    def reduce(grown, aux, shape=mode_shape, k=k_f, surplus=surplus_f):
                         out = reduce_mode_mixture(
                             grown_mode_mixture(grown, shape),
-                            mixture_k,
-                            -(-mixture_k // math.prod(shape)) + mixture_surplus,
+                            k,
+                            -(-k // math.prod(shape)) + surplus,
                             aux=aux,
                             grow_layout=True,
                         )
@@ -2493,8 +2537,8 @@ def make_transition(
                         nl_read,
                         mode_shape,
                         tuple(new[i] for i in B_deps[f]),
-                        mixture_k,
-                        mixture_schedule,
+                        k_of(f),
+                        schedule_of(f),
                         **extra,
                     )
                 else:
@@ -2503,8 +2547,8 @@ def make_transition(
                         B[f],
                         tuple(new[i] for i in B_deps[f]),
                         _lg_inputs(B[f], lg_reads[f], entries(f)),
-                        mixture_k,
-                        mixture_schedule,
+                        k_of(f),
+                        schedule_of(f),
                         **extra,
                     )
                 if "aux" in extra:
@@ -2609,7 +2653,7 @@ def make_step_terms(
     cells: dict[int, Grid] | None = None,
     pooled: Pooled | None = None,
     learning: PlanLearning | None = None,
-    mixture_schedule: str = "runnalls",
+    mixture_schedule: "str | tuple" = "runnalls",
 ):
     """Per-step term evaluator over distribution-object beliefs.
 
@@ -2889,7 +2933,7 @@ def _make_step_terms(
     layout: ControlLayout | None = None,
     cells: dict[int, Grid] | None = None,
     pooled: Pooled | None = None,
-    mixture_schedule: str = "runnalls",
+    mixture_schedule: "str | tuple" = "runnalls",
 ):
     """:func:`make_step_terms` over declarations every channel reads whole. Its closure takes
     two per-step keywords from :func:`_learned_step_terms`: ``components`` (factor index to the

@@ -286,7 +286,7 @@ def _joint_weights(system, q, out, axes: tuple[int, ...], f: int, families) -> A
     w = jax.nn.softmax(q.log_weights, axis=-1)
     if not axes:
         return w[:, None]
-    own = _hybrid.mode_cluster_parents(system._B, families, system.mixture_schedule)[f]
+    own = system._mode_clusters(families)[f]
     if own and isinstance(q, ModeMixtureGaussian):
         return jnp.exp(
             pair_log_weights(q, tuple(own.index(g) if g in own else out[g].log_probs for g in axes))
@@ -395,7 +395,7 @@ class _Clusters:
     """
 
     def __init__(self, system, families, out: list):
-        own = _hybrid.mode_cluster_parents(system._B, families, system.mixture_schedule)
+        own = system._mode_clusters(families)
         self.own = {f: o for f, o in enumerate(own) if o}
         self.parents = {f: list(o) for f, o in self.own.items()}
         # per leaf, its cluster and the parents its table is over; per leaf, its separator
@@ -414,7 +414,10 @@ class _Clusters:
                 out[f] = _hybrid.as_mode_cluster(out[f], tuple(out[g] for g in o))
             else:
                 out[f] = _hybrid.canonical_cluster(
-                    out[f], tuple(out[g] for g in o), system.mixture_k, system.mixture_surplus
+                    out[f],
+                    tuple(out[g] for g in o),
+                    system._mixture_k_of(f),
+                    system._mixture_surplus_of(f),
                 )
 
     def __contains__(self, f: int) -> bool:
@@ -805,12 +808,14 @@ def _condition_mixture(system, out: list, f: int, H, c, R_chol, y, who: str):
     is conditioned by :func:`_condition_cluster`. Returns ``(posterior, log_evidence)``; the
     caller stores the posterior.
     """
-    if system.mixture_schedule != "mode_aligned":
+    if system._mixture_schedule_of(f) != "mode_aligned":
         raise NotImplementedError(
             f"{who} observes mixture-carried factor {system._facs[f]!r} under "
             "mixture_schedule='runnalls': filtering a mixture belief against evidence "
             "needs mode-owned slots (the per-mode evidence a cross-mode Runnalls merge "
-            'destroys). Declare System(mixture_schedule="mode_aligned") to enable it.'
+            'destroys). Declare System(mixture_schedule="mode_aligned"), or '
+            f'mixture_schedule={{{system._facs[f]!r}: "mode_aligned"}} for this factor alone, '
+            "to enable it."
         )
     posterior, log_ev, _ = condition_mixture_components(out[f], H, c, R_chol, y)
     return posterior, log_ev
@@ -906,7 +911,7 @@ def _collapse_posterior(
     if system._is_amortized(params):
         return _amortized.collapse_codes(system._amortized_structure(params, face), beliefs, key)
     families = system._families(params)
-    clusters = _hybrid.mode_cluster_parents(system._B, families, system.mixture_schedule)
+    clusters = system._mode_clusters(families)
     return _sample.collapse_beliefs(beliefs, key, clusters)
 
 
@@ -1340,12 +1345,12 @@ def _infer_states_expected(
                 if cluster:
                     before[f] = fit_mode_mixture(
                         before[f],
-                        system.mixture_k,
-                        system.mixture_surplus,
+                        system._mixture_k_of(f),
+                        system._mixture_surplus_of(f),
                         group_parents=len(clusters.own[f]),
                     )
                 elif not leaf:  # a leaf is at the budget already
-                    before[f] = _hybrid.pad_mixture(before[f], system.mixture_k)
+                    before[f] = _hybrid.pad_mixture(before[f], system._mixture_k_of(f))
             if present is False:
                 out = before  # statically absent: the factors keep their priors
                 continue
@@ -1386,19 +1391,16 @@ def _infer_states_expected(
                 pairs = MixtureGaussian(
                     log_weights=grown.log_weights, means=grown.means, chols=grown.chols
                 )
-                out[f] = _leaf_at_budget(pairs, q.parent_sizes, system.mixture_k)
+                out[f] = _leaf_at_budget(pairs, q.parent_sizes, system._mixture_k_of(f))
                 log_ev[m] = log_ev[m] + clusters.send_leaf(out, f, separator, present)
                 out, log_ev[m] = _present_select(present, out, before, log_ev[m])
                 evidence_terms[m] = log_ev[m]
                 continue
             n_own = len(clusters.own[f])
             n_groups = math.prod(q.parent_sizes[:n_own])
-            per = -(-system.mixture_k // n_groups) + system.mixture_surplus
-            if (
-                system.mixture_surplus == 0
-                and q.banked_parents >= n_own
-                and q.num_components <= n_groups * per
-            ):
+            k_f, surplus_f = system._mixture_k_of(f), system._mixture_surplus_of(f)
+            per = -(-k_f // n_groups) + surplus_f
+            if surplus_f == 0 and q.banked_parents >= n_own and q.num_components <= n_groups * per:
                 # the cluster lies in banks over its own parents (canonical_cluster's
                 # invariant): a configuration's live candidates are at most its slots' worth of
                 # components times the appended parents' configurations, so they are kept in
@@ -1406,7 +1408,7 @@ def _infer_states_expected(
                 # count is folded and its mass reported, zero while the invariant holds
                 out[f], folded[m] = reduce_mode_mixture(
                     group_leading(grown, n_groups),
-                    system.mixture_k,
+                    k_f,
                     per,
                     group_parents=n_own,
                     in_order=True,
@@ -1418,7 +1420,7 @@ def _infer_states_expected(
                 # its candidates, then (with a surplus) across configurations
                 out[f], folded[m] = reduce_mode_mixture(
                     group_leading(grown, n_groups),
-                    system.mixture_k,
+                    k_f,
                     per,
                     group_parents=n_own,
                     grow_layout=True,
@@ -1463,12 +1465,12 @@ def _infer_states_expected(
                 sizes = tuple(
                     out[via].parent_sizes[clusters.parents[via].index(g)] for g in obs_parents
                 )
-                out[f] = _leaf_at_budget(grown, sizes, system.mixture_k)
+                out[f] = _leaf_at_budget(grown, sizes, system._mixture_k_of(f))
                 if before is not None:
                     before[f] = ModeMixtureGaussian.independent(before[f], mode_lp, sizes)
                 clusters.open_leaf(out, f, via, obs_parents, mode_lp, present)
             else:
-                out[f] = _hybrid.pad_mixture(grown, system.mixture_k)
+                out[f] = _hybrid.pad_mixture(grown, system._mixture_k_of(f))
             out, log_ev[m] = _present_select(present, out, before, log_ev[m])
             evidence_terms[m] = log_ev[m]
             continue
@@ -1718,17 +1720,21 @@ def _update_empirical_prior(
         params.transition,
         system._B,
         families,
-        system.mixture_k,
-        system.mixture_schedule,
+        system._mixture_per_factor("mixture_k"),
+        system._mixture_per_factor("mixture_schedule"),
         table=system._table,
         space=system._space(params),
-        mixture_surplus=system.mixture_surplus,
+        mixture_surplus=system._mixture_per_factor("mixture_surplus"),
         cells=system._cell_parents(),
     )
-    clusters = _hybrid.mode_cluster_parents(system._B, families, system.mixture_schedule)
+    clusters = system._mode_clusters(families)
     pushed = transition(
         _hybrid.prepare_beliefs(
-            beliefs, families, system.mixture_k, clusters, system.mixture_surplus
+            beliefs,
+            families,
+            system._mixture_per_factor("mixture_k"),
+            clusters,
+            system._mixture_per_factor("mixture_surplus"),
         ),
         action,
     )

@@ -151,6 +151,9 @@ class _Lowered(tuple):
 #: The first segments of a ``sophisticated`` key that carry a table's counts within the plan
 #: (``plan_learning``'s grammar); ``obs`` branches on a modality (``branch_on``).
 _SOPHISTICATED_TABLES = ("transition", "likelihood", "parameter")
+#: The mixture settings a System takes as one value or by state factor name, each with the value
+#: a state factor the mapping leaves out takes.
+_MIXTURE_SETTINGS = {"mixture_k": None, "mixture_schedule": "runnalls", "mixture_surplus": 0}
 
 
 #: The :class:`LearnState` address of a **policy module** in ``policy_prior``: a bare key,
@@ -794,13 +797,18 @@ class System(eqx.Module):
     #: factor no modality observes has no information to gain: named literally it raises, and the
     #: drive toward a sharper belief about it is the ``uncertainty`` term.
     epistemic: bool | tuple[str, ...] = eqx.field(static=True, default=True)
-    #: The shared Runnalls budget: the number of components every mixture-carried belief keeps.
-    #: Required as soon as any state factor carries a ``MixtureGaussian``.
-    mixture_k: int | None = eqx.field(static=True, default=None)
+    #: The Runnalls budget: the number of components a mixture-carried belief keeps. One int
+    #: applies to every mixture-carried state factor; a mapping by state factor name gives each
+    #: its own and must name every mixture-carried state factor. Required as soon as any state
+    #: factor carries a ``MixtureGaussian``.
+    mixture_k: int | None | tuple[tuple[str, int], ...] = eqx.field(static=True, default=None)
     #: The mixture compression (the reduce half of grow and reduce): ``"runnalls"``, or
     #: ``"mode_aligned"``, which keeps each component owned by one mode (needed to filter a state
-    #: factor whose transition switches).
-    mixture_schedule: Literal["runnalls", "mode_aligned"] = eqx.field(
+    #: factor whose transition switches) and holds a mixture factor whose transition switches on
+    #: categorical state factors jointly with them. One value applies to every mixture-carried
+    #: state factor; a mapping by state factor name sets it per factor, an unnamed factor taking
+    #: ``"runnalls"``.
+    mixture_schedule: Literal["runnalls", "mode_aligned"] | tuple[tuple[str, str], ...] = eqx.field(
         static=True, default="runnalls"
     )
     #: Under ``"mode_aligned"``, the extra slots per configuration a mixture factor held jointly
@@ -812,8 +820,13 @@ class System(eqx.Module):
     #: (otherwise ``ceil(mixture_k / M)``, then merged across configurations down to
     #: ``mixture_k``, the joint cost choosing the merges); a surplus lets the merge across
     #: configurations, under the joint cost on the state and the mode tables, take the place of
-    #: merges within one. A non-negative int.
-    mixture_surplus: int = eqx.field(static=True, default=0)
+    #: merges within one. A non-negative int for every mixture-carried state factor, or a mapping
+    #: by state factor name, an unnamed factor taking ``0``.
+    #:
+    #: Each of the three settings, given as a mapping, is stored as ``(name, value)`` pairs in
+    #: factor order; a name that is not a state factor raises at construction, and one naming a
+    #: state factor that is not mixture-carried raises at validation.
+    mixture_surplus: int | tuple[tuple[str, int], ...] = eqx.field(static=True, default=0)
     #: The learnable tables a plan reads as learned within the plan: carried through the planning
     #: scan as working counts, seeded from the posterior the plan starts from and absorbing each
     #: imagined step's expected count statistic (the model's joint over child and parents), so a
@@ -1096,6 +1109,8 @@ class System(eqx.Module):
         self.dims = self._normalized_dims()
         self.C_deps = self._normalized_C_deps()
         self.cells = self._normalized_cells()
+        for field in _MIXTURE_SETTINGS:
+            setattr(self, field, self._normalized_by_factor(getattr(self, field)))
         self.emissions = self._normalized_emissions()
         self.observes = self._normalized_observes()
         self.black_box = self._normalized_black_box()
@@ -1291,6 +1306,107 @@ class System(eqx.Module):
         read = {g for deps in self._B for g in deps}
         return {g: grid for g, grid in grids.items() if g in read}
 
+    def _normalized_by_factor(self, value):
+        """A mixture setting given by state factor name (a mapping, or pairs) as ``(name,
+        value)`` pairs in factor order (a name that is not a node sorts last, for
+        :meth:`_check_mixture_settings` to name); one value, or a value of another shape, is
+        passed through."""
+        if isinstance(value, Mapping):
+            pairs = list(value.items())
+        elif isinstance(value, tuple | list):
+            try:
+                pairs = [(name, v) for name, v in value]
+            except (TypeError, ValueError):
+                return value
+        else:
+            return value
+        order = {name: i for i, name in enumerate(self.node_names)}
+        return tuple(sorted(pairs, key=lambda pair: order.get(pair[0], len(order))))
+
+    def _check_mixture_settings(self) -> None:
+        """``mixture_k``, ``mixture_schedule`` and ``mixture_surplus``: one value, or pairs of a
+        state factor's name and its value, one per factor. Whether each named factor is
+        mixture-carried, and that ``mixture_k`` names every one that is, is checked with the
+        params."""
+        states = set(self.state_names)
+        for field in _MIXTURE_SETTINGS:
+            value = getattr(self, field)
+            if not isinstance(value, tuple):
+                continue
+            if not all(
+                isinstance(entry, tuple) and len(entry) == 2 and isinstance(entry[0], str)
+                for entry in value
+            ):
+                raise TypeError(
+                    f"{field} is one value or a mapping from state factor names to values, got "
+                    f"{value!r}"
+                )
+            names = [name for name, _ in value]
+            repeated = sorted({n for n in names if names.count(n) > 1})
+            if repeated:
+                raise ValueError(f"{field} names {repeated} twice: one value per state factor")
+            unknown = sorted(set(names) - states)
+            if unknown:
+                raise ValueError(
+                    f"{field} names {unknown}, which are not state factors; the state factors "
+                    f"are {sorted(states)}"
+                )
+            for name, v in value:
+                if field == "mixture_schedule":
+                    ok = v in ("runnalls", "mode_aligned")
+                    want = "'runnalls' or 'mode_aligned'"
+                else:
+                    ok = (
+                        not isinstance(v, bool)
+                        and isinstance(v, int | np.integer)
+                        and v >= (1 if field == "mixture_k" else 0)
+                    )
+                    want = "a positive int" if field == "mixture_k" else "a non-negative int"
+                if not ok:
+                    raise ValueError(f"{field}[{name!r}] must be {want}, got {v!r}")
+
+    def _mixture_setting(self, field: str, f: int):
+        """The value of mixture setting ``field`` for state factor ``f``: the one value, or the
+        factor's entry in the mapping (``None``, ``"runnalls"`` or ``0`` where it names none)."""
+        value = getattr(self, field)
+        if not isinstance(value, tuple):
+            return value
+        return dict(value).get(self.node_names[f], _MIXTURE_SETTINGS[field])
+
+    def _mixture_k_of(self, f: int) -> int | None:
+        """The Runnalls budget of state factor ``f``."""
+        return self._mixture_setting("mixture_k", f)
+
+    def _mixture_schedule_of(self, f: int) -> str:
+        """The mixture schedule of state factor ``f``."""
+        return self._mixture_setting("mixture_schedule", f)
+
+    def _mixture_surplus_of(self, f: int) -> int:
+        """The per-configuration surplus of state factor ``f``."""
+        return self._mixture_setting("mixture_surplus", f)
+
+    def _mixture_per_factor(self, field: str):
+        """Mixture setting ``field`` in the form the engine reads: the one value, or a tuple of
+        each node's value in node order (:func:`~hybrid_aif.objectives.hybrid.factor_setting`)."""
+        if not isinstance(getattr(self, field), tuple):
+            return getattr(self, field)
+        return tuple(self._mixture_setting(field, f) for f in range(len(self.B_deps)))
+
+    def _any_mode_aligned(self) -> bool:
+        """Whether some state factor's schedule is ``"mode_aligned"``."""
+        value = self.mixture_schedule
+        if isinstance(value, tuple):
+            return any(v == "mode_aligned" for _, v in value)
+        return value == "mode_aligned"
+
+    def _mode_clusters(self, families: tuple[str, ...]) -> tuple[tuple[int, ...], ...]:
+        """Per state factor, the categorical factors it is held jointly with
+        (:func:`~hybrid_aif.objectives.hybrid.mode_cluster_parents` under each factor's
+        schedule)."""
+        return _hybrid.mode_cluster_parents(
+            self._B, families, self._mixture_per_factor("mixture_schedule")
+        )
+
     def _normalized_C_deps(self) -> tuple:
         """``C_deps`` as ``(key, parents)`` pairs of tuples sorted by key. A value of the wrong
         shape is passed through for :meth:`_check_C_deps` to refuse."""
@@ -1417,7 +1533,9 @@ class System(eqx.Module):
         """Validate the name counts, the control nodes, ``mixture_surplus``, ``epistemic`` and
         ``branch_on``."""
         surplus = self.mixture_surplus
-        if isinstance(surplus, bool) or not isinstance(surplus, int | np.integer) or surplus < 0:
+        if not isinstance(surplus, tuple) and (
+            isinstance(surplus, bool) or not isinstance(surplus, int | np.integer) or surplus < 0
+        ):
             raise ValueError(
                 f"mixture_surplus must be a non-negative int (extra slots per configuration "
                 f"before the merge across configurations), got {surplus!r}"
@@ -1547,6 +1665,7 @@ class System(eqx.Module):
         self._check_readings()
         self._check_C_deps()
         self._check_cells()
+        self._check_mixture_settings()
         self._check_black_box()
 
     def _check_black_box(self) -> None:
@@ -2763,16 +2882,16 @@ class System(eqx.Module):
         #  initial priors), so a filter over a model of mixed dtypes keeps one dtype from the start
         dtype = jnp.promote_types(table_dtype(params), tree_float_dtype(out))
         out = [widened(b, dtype) for b in out]
-        if self.mixture_schedule == "mode_aligned" and self._is_hybrid(params):
+        if self._any_mode_aligned() and self._is_hybrid(params):
             #  a factor held jointly with its own mode parents starts in the form the library
             #  carries it
-            clusters = _hybrid.mode_cluster_parents(
-                self._B, self._families(params), self.mixture_schedule
-            )
-            for f, own in enumerate(clusters):
+            for f, own in enumerate(self._mode_clusters(self._families(params))):
                 if own:
                     out[f] = _hybrid.canonical_cluster(
-                        out[f], tuple(out[g] for g in own), self.mixture_k, self.mixture_surplus
+                        out[f],
+                        tuple(out[g] for g in own),
+                        self._mixture_k_of(f),
+                        self._mixture_surplus_of(f),
                     )
         return tuple(out)
 

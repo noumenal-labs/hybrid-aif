@@ -567,10 +567,11 @@ def test_policy_prior_of_the_wrong_size_raises():
 # --------------------------------------------------------------------- metadata
 
 
-def test_the_mixture_surplus_is_shared_by_the_merge_and_must_agree():
-    """``mixture_surplus`` is one setting for the whole belief carry, as ``mixture_k`` and
-    ``mixture_schedule`` are: components that agree give the composite and each component's view
-    their value, and components that differ are refused."""
+def test_the_mixture_surplus_is_kept_where_the_components_agree():
+    """``mixture_surplus`` is per state factor, as ``mixture_k`` and ``mixture_schedule`` are:
+    components that agree give the composite and each component's view their value; components
+    that differ give a setting by state factor name over the composite's mixture-carried state
+    factors; this discrete pair has none, so the composite takes the default."""
     (agent, ap), (world, wp) = agent_and_world()
     bindings = [DRIVE, *OBSERVATION_BINDINGS]
 
@@ -589,8 +590,10 @@ def test_the_mixture_surplus_is_shared_by_the_merge_and_must_agree():
     assert composite.mixture_surplus == 2
     view, _ = subsystem(composite, cp, "agent")
     assert view.mixture_surplus == 2
-    with pytest.raises(ValueError, match=r"disagree on mixture_surplus: .*'agent': 2.*'world': 0"):
-        with_surplus(2, 0)
+    composite, cp = with_surplus(2, 0)
+    assert composite.mixture_surplus == 0
+    view, _ = subsystem(composite, cp, "agent")
+    assert view.mixture_surplus == 0
 
 
 def test_subsystems_metadata_records_the_control_nodes():

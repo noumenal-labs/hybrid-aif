@@ -84,6 +84,15 @@ def _local(name: str, component: str) -> str:
     return name.removeprefix(f"{component}{SEPARATOR}")
 
 
+def _local_setting(value, own: set[str], component: str):
+    """A mixture setting of the System for one component's leaf: one value as it is, a setting by
+    state factor name restricted to the component's own state factors, under their local
+    names."""
+    if not isinstance(value, tuple):
+        return value
+    return tuple((_local(f, component), v) for f, v in value if f in own)
+
+
 def _unique(name: str, taken: set[str]) -> str:
     while name in taken:
         name += "_"
@@ -252,9 +261,6 @@ def mirror_components(
         leaf = System(
             A_deps=(),
             modality_names=(),
-            mixture_k=system.mixture_k,
-            mixture_schedule=system.mixture_schedule,
-            mixture_surplus=system.mixture_surplus,
             policy_len=1,
             epistemic=False,
             **{**spec.system, "emissions": tuple(spec.emissions)},
@@ -529,5 +535,9 @@ class _Components:
             emissions=spec.emissions,
             dims=tuple((_local(f, name), d) for f, d in system.dims if f in own_names),
             cells=tuple((_local(f, name), grid) for f, grid in system.cells if f in own_names),
+            **{
+                field: _local_setting(getattr(system, field), own_names, name)
+                for field in ("mixture_k", "mixture_schedule", "mixture_surplus")
+            },
         )
         return spec

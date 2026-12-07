@@ -30,7 +30,7 @@ import json
 import math
 import pathlib
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any, NamedTuple
 
 import equinox as eqx
@@ -45,6 +45,7 @@ from hybrid_aif.cells import Grid
 from hybrid_aif.controls import FLOAT, Box, action_name, control_name, declared_parents
 from hybrid_aif.dtypes import as_float
 from hybrid_aif.inference.discrete import SUPPORT_FLOOR, _as_log_likelihood
+from hybrid_aif.objectives import hybrid as _hybrid
 from hybrid_aif.objectives import registry as _registry
 from hybrid_aif.objectives.base import INFOGAIN
 from hybrid_aif.objectives.closed_loop import FEEDBACK
@@ -1308,6 +1309,19 @@ def _write_components(system: System, params: SystemParams, where: str) -> dict[
                 for key in _LEAF_CONFIG
             }
         }
+        if any(isinstance(config[key], tuple) for key in ("mixture_k", "mixture_schedule")):
+            #  a leaf's settings by state factor name, written as the one value its own
+            #  mixture-carried state factors take (the composite holds each factor's)
+            uniform = _uniform_mixture(
+                system,
+                params,
+                where,
+                sub.states,
+                f"components.leaves.{name}.configuration",
+            )
+            for key in ("mixture_k", "mixture_schedule"):
+                if isinstance(config[key], tuple):
+                    record["configuration"][key] = uniform[key]
         if sub.recognition:
             record["recognition"] = list(sub.recognition)
         if part is not None:
@@ -1729,7 +1743,9 @@ def _write_system(w: _Writer, system: System, params: SystemParams, where: str) 
         "relations": relations,
         "clamps": w.clamps,
         "objective": objective,
-        "configuration": _write_configuration(cfg_system, w.frozen, precision),
+        "configuration": _write_configuration(
+            cfg_system, w.frozen, precision, _uniform_mixture(system, params, where)
+        ),
         **({"components": components} if components else {}),
     }
 
@@ -1998,12 +2014,64 @@ def _planners() -> list[str]:
     return sorted(_PLANNERS)
 
 
+def _uniform_mixture(
+    system: System,
+    params: SystemParams,
+    where: str,
+    states: Sequence[int] | None = None,
+    scope: str = "configuration.inference",
+) -> dict[str, Any]:
+    """The System's ``mixture_k``, ``mixture_schedule`` and ``mixture_surplus`` as one value
+    each, the form version 0.3 holds: a setting given by state factor name is written as the
+    value every mixture-carried state factor (of ``states``, every one by default) takes, and
+    refused where they take different values."""
+    families = (
+        system._families(params)
+        if not system._is_amortized(params) and system._is_hybrid(params)
+        else ()
+    )
+    carried = [
+        f
+        for f, fam in enumerate(families)
+        if fam == _hybrid.MIXTURE and (states is None or f in states)
+    ]
+    out: dict[str, Any] = {}
+    for field, default in (
+        ("mixture_k", None),
+        ("mixture_schedule", "runnalls"),
+        ("mixture_surplus", 0),
+    ):
+        value = getattr(system, field)
+        if not isinstance(value, tuple):
+            out[field] = value
+            continue
+        resolved = {f: system._mixture_setting(field, f) for f in carried}
+        if len(set(resolved.values())) > 1:
+            names = {system._facs[f]: v for f, v in resolved.items()}
+            raise DescriptionError(
+                f"{where}{scope}: {field} gives the mixture-carried state factors different "
+                f"values ({names}); version {VERSION} has no document form for per-factor "
+                f"settings, so describe a System whose mixture-carried factors share one {field}"
+            )
+        out[field] = next(iter(resolved.values()), default)
+    return out
+
+
 def _write_configuration(
-    system: System, frozen: list[str], precision: str | None = None
+    system: System,
+    frozen: list[str],
+    precision: str | None = None,
+    mixture: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """The System's settings beyond the model, a sub-block omitted at its defaults (``planning``
     always carries the horizon, which has none). ``precision`` names the parameter variable
-    holding ``SystemParams.precision``, written when there is one. Design: Q18.5e."""
+    holding ``SystemParams.precision``, written when there is one; ``mixture`` the mixture
+    settings as one value each (:func:`_uniform_mixture`; the System's own by default).
+    Design: Q18.5e."""
+    if mixture is None:
+        mixture = {
+            f: getattr(system, f) for f in ("mixture_k", "mixture_schedule", "mixture_surplus")
+        }
     planning: dict[str, Any] = {
         "planner": system.planner,
         "horizon": int(system.policy_len),
@@ -2018,16 +2086,16 @@ def _write_configuration(
     if system.feedback is not None:
         planning["feedback"] = system.feedback
     out: dict[str, Any] = {"planning": planning}
-    if system.mixture_surplus:
+    if mixture["mixture_surplus"]:
         raise DescriptionError(
-            f"configuration.inference: mixture_surplus={system.mixture_surplus} (extra slots per "
-            "mode configuration before the merge across configurations) has no document form in "
-            f"version {VERSION}; describe the System with mixture_surplus=0"
+            f"configuration.inference: mixture_surplus={mixture['mixture_surplus']} (extra slots "
+            "per mode configuration before the merge across configurations) has no document form "
+            f"in version {VERSION}; describe the System with mixture_surplus=0"
         )
     inference = {
         "iterations": int(system.num_iters),
-        "mixture_k": system.mixture_k,
-        "mixture_schedule": system.mixture_schedule,
+        "mixture_k": mixture["mixture_k"],
+        "mixture_schedule": mixture["mixture_schedule"],
     }
     defaults = {
         "iterations": _DEFAULTS["num_iters"],

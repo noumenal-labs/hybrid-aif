@@ -151,17 +151,20 @@ def _validate_analytic_declaration(system: System, params: SystemParams) -> None
         return
     s = len(system.B_deps)
     families = system._families(params)[:s]
-    if system.mixture_schedule != "mode_aligned":
-        for entry in system.recognition:
-            if entry.variable in facs and families[facs.index(entry.variable)] == _hybrid.MIXTURE:
-                raise ValueError(
-                    f"recognition:{entry.variable}: a measurement of the mixture-carried factor "
-                    f"{entry.variable!r} under mixture_schedule={system.mixture_schedule!r}, "
-                    "where a cross-mode Runnalls merge destroys the per-mode evidence the "
-                    "update needs, as for a modality over it; declare "
-                    'System(mixture_schedule="mode_aligned") '
-                    "(recognition-beside-analytic.md R3)"
-                )
+    for entry in system.recognition:
+        if entry.variable not in facs:
+            continue
+        f = facs.index(entry.variable)
+        schedule = system._mixture_schedule_of(f)
+        if families[f] == _hybrid.MIXTURE and schedule != "mode_aligned":
+            raise ValueError(
+                f"recognition:{entry.variable}: a measurement of the mixture-carried factor "
+                f"{entry.variable!r} under mixture_schedule={schedule!r}, "
+                "where a cross-mode Runnalls merge destroys the per-mode evidence the "
+                "update needs, as for a modality over it; declare "
+                'System(mixture_schedule="mode_aligned") '
+                "(recognition-beside-analytic.md R3)"
+            )
     kinds = tuple(
         _amortized.CATEGORICAL_KIND if fam == _hybrid.CATEGORICAL else _amortized.GAUSSIAN_KIND
         for fam in families
@@ -312,6 +315,7 @@ def _validate(
         system._amortized_structure(params, face)
         system._row_mounts(params)  # the terms= keys, at declaration time
         return
+    _validate_mixture_settings(system, params)
     if system._is_hybrid(params):
         families = system._families(params)
         for f, hdeps in enumerate(system._effective_H_deps()):
@@ -340,12 +344,43 @@ def _validate(
             system._B,
             system._table,
             space,
-            system.mixture_k,
+            system._mixture_per_factor("mixture_k"),
             mods,
             facs,
             system._sensed_nodes(params, face),
             system._cell_grids,
         )
+
+
+def _validate_mixture_settings(system: System, params: SystemParams) -> None:
+    """``mixture_k``, ``mixture_schedule`` and ``mixture_surplus`` given by state factor name
+    name mixture-carried state factors only, and ``mixture_k`` names every one."""
+    facs = system._facs
+    families = (
+        system._families(params)
+        if system._is_hybrid(params)
+        else (_hybrid.CATEGORICAL,) * len(facs)
+    )
+    carried = [facs[f] for f, fam in enumerate(families) if fam == _hybrid.MIXTURE]
+    for field in ("mixture_k", "mixture_schedule", "mixture_surplus"):
+        value = getattr(system, field)
+        if not isinstance(value, tuple):
+            continue
+        named = [name for name, _ in value]
+        stray = [name for name in named if name not in carried]
+        if stray:
+            raise ValueError(
+                f"{field} names {stray}, which are not mixture-carried state factors; the "
+                f"mixture-carried state factors are {carried}"
+            )
+        if field == "mixture_k":
+            missing = [name for name in carried if name not in named]
+            if missing:
+                raise ValueError(
+                    f"factor(s) {missing} carry mixture beliefs and mixture_k={dict(value)} "
+                    "names no budget for them; a mixture_k given by state factor name names "
+                    "every mixture-carried state factor"
+                )
 
 
 def _validate_control_deps(
