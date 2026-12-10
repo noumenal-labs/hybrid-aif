@@ -633,6 +633,41 @@ extra mode with small weight does not raise the selected share; and
   is [0.458, 1.151] / [1.614, 2.308] / [2.709, 3.402] at σ = 0.3 / 1 / 3
   (Monte Carlo 0.653 / 1.677 / 2.731). The tests pin these.
 
+## Addendum (2026-12-10): an unselected parent among the factor's own discrete parents
+
+*Situation.* A linear-Gaussian modality reads a mixture-carried factor `x` and discrete parents,
+and one unselected parent `u` is also a discrete parent of the factor's own transition, so the
+factor's components are weighed jointly with `u` and `u` depends on `x`. With the factor
+selected, the leaf's conditional entropy `E_x H[y | x, s]` (`s` the selected parents) was the
+guaranteed bracket `[floor, floor + H(q(u | s))]`, `floor = Σ_u q(u | s) H[y | x, s, u]`. A
+consumer measured it where the noise is the same at every level of `u`: the true gain is zero
+and the leaf was `[−0.135, 0]`, midpoint −0.067, so every policy that did not query was charged;
+and `[1.574, 1.713]` where the same model without the dependence gives `[1.574, 1.580]`.
+
+*The interval, where the head is equal across `u`.* The residual `y − H x − c` is then the
+zero-mean noise mixture at the weights `q(u | x, s)`. With `[N_lower, N_upper]` the
+Kolchinsky–Tracey pair of that mixture at the weights `q(u | s)`:
+
+- upper end `min(floor + H(q(u | s)), N_upper, ½ log|2πe Σ_u q(u | s) R_u|)`: a mixture's entropy
+  is concave in its weights, and the mean of `q(u | x, s)` over `x` is `q(u | s)`;
+- lower end `max(floor, N_lower − Ī)`, `Ī` an upper bound on `I(u; x | s)` (the pair's upper
+  bound on `H[x | s]` less its lower bounds on `H[x | s, u]`, kept in `[0, H(q(u | s))]`):
+  `H[y | x] = H[y | x, u] + H[u | x] − H[u | x, y]`, where `E H[u | x] = H(u) − I(u; x)` and
+  `H[u | x, y] ≤ H[u | residual] ≤ H(u) − (N_lower − floor)`.
+
+It is the point `floor` where the noise is equal across `u`, the pair itself where the
+components do not depend on `u`, and never wider than the bracket. Where the head differs
+across `u` the bracket stands. Against Monte Carlo (200,000 draws, nine cases over the
+separation of the components by `u` and the spread of the noise,
+`tests/test_infogain_against_truth.py`): the interval contains the value in every case; widths
+0, 0.33 and 0.52 to 0.61 nats where the bracket's was 0.90.
+
+*Not adopted: cutting a gain's interval at zero.* It is valid, since information gain is not
+negative, and it was built and measured: it moves the midpoint, the value the planner compares,
+away from the truth wherever the pair straddles zero (0.004 true, 0.19 after the cut, in
+`tests/test_selection_relative_infogain.py`), and breaks the leaf-by-leaf identity between the
+two decompositions.
+
 ## Addendum (2026-10-17): where `risk_ambiguity` does not follow the selection
 
 *Recorded (Alex, 2026-10-17) as debt, not fixed.* V9's principle is that a selection buys

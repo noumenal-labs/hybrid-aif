@@ -144,3 +144,87 @@ def test_on_the_switching_filter_the_midpoint_ranks_the_policies_as_the_true_gai
     g_mid = np.asarray(total(tree).midpoint, np.float64)
     g_true = g_mid + (mid - truth)  # the gain enters G negatively: a smaller gain, a larger G
     np.testing.assert_array_equal(np.argsort(g_mid), np.argsort(g_true))
+
+
+# ------------------------------------------- the unselected parents that depend on the state
+#
+# A linear-Gaussian modality whose noise is selected by a discrete parent u that is not in the
+# epistemic selection, where u is one of the factor's own discrete parents: the factor's
+# components are weighed jointly with u, so u depends on the state x. The leaf's conditional
+# entropy is E_x H[y | x], the entropy of the noise mixture under q(u | x), averaged over x.
+
+
+def _dependent_case(separation: float, noise_sds, seed: int):
+    """Three levels of u, two components per level, a two-dimensional state read through the
+    identity head; the components of a level sit ``separation`` apart from the other levels'."""
+    rng = np.random.default_rng(seed)
+    u, k_per, d = len(noise_sds), 2, 2
+    k = u * k_per
+    means = rng.normal(size=(k, d)) * 0.3 + separation * np.repeat(np.arange(u), k_per)[:, None]
+    chols = np.broadcast_to(np.eye(d) * 0.5, (k, d, d)).copy()
+    q_u = np.array([0.6, 0.3, 0.1])[:u]
+    w = rng.dirichlet(np.ones(k_per), size=u) * q_u[:, None]  # (U, k_per)
+    joint = np.zeros((u, k))
+    for i in range(u):
+        joint[i, i * k_per : (i + 1) * k_per] = w[i]
+    #  a little mass of every level on every component, so u is never determined by k alone
+    joint = 0.9 * joint + 0.1 * np.outer(q_u, np.full(k, 1.0 / k))
+    R_chol = np.asarray(noise_sds)[:, None, None] * np.eye(d)
+    return means, chols, joint, R_chol
+
+
+def _monte_carlo_conditional_entropy(means, chols, joint, R_chol, n=200_000, seed=0):
+    """``E_x H[y | x]`` and its standard error: draws of (u, k), x and the residual, scored
+    under the noise mixture at the weights ``q(u | x)``."""
+    rng = np.random.default_rng(seed)
+    u_n, k_n = joint.shape
+    d = means.shape[-1]
+    flat = rng.choice(u_n * k_n, size=n, p=joint.ravel())
+    u, k = flat // k_n, flat % k_n
+    x = means[k] + np.einsum("nij,nj->ni", chols[k], rng.normal(size=(n, d)))
+    r = np.einsum("nij,nj->ni", R_chol[u], rng.normal(size=(n, d)))
+
+    def log_normal(v, chol):  # (n, d) against (C, d, d) isotropic factors -> (n, C)
+        sd = chol[:, 0, 0]
+        return (
+            -0.5 * np.sum(v**2, axis=-1)[:, None] / sd**2
+            - d * np.log(sd)
+            - 0.5 * d * np.log(2 * np.pi)
+        )
+
+    log_x = np.stack(
+        [log_normal(x - means[j], chols[j : j + 1])[:, 0] for j in range(k_n)], axis=-1
+    )  # (n, K)
+    log_u_x = logsumexp(np.log(joint)[None] + log_x[:, None, :], axis=-1)  # (n, U)
+    log_u_x = log_u_x - logsumexp(log_u_x, axis=-1, keepdims=True)
+    nll = -logsumexp(log_u_x + log_normal(r, R_chol), axis=-1)
+    return float(nll.mean()), float(nll.std() / np.sqrt(n))
+
+
+@pytest.mark.parametrize("separation", [0.0, 1.0, 6.0])
+@pytest.mark.parametrize("noise_sds", [(0.5, 0.5, 0.5), (0.5, 0.6, 2.0), (0.01, 10.0, 0.01)])
+def test_the_dependent_noise_bracket_holds_the_monte_carlo_entropy(separation, noise_sds):
+    """The interval contains the Monte Carlo conditional entropy, never leaves the guaranteed
+    bracket ``[floor, floor + H(q(u))]``, and is a point where the noise is equal across u."""
+    from hybrid_aif.distributions import MixtureGaussian
+    from hybrid_aif.objectives.continuous import _dependent_noise_bracket
+
+    with jax.enable_x64(True):
+        means, chols, joint, R_chol = _dependent_case(separation, noise_sds, seed=3)
+        d = means.shape[-1]
+        q = MixtureGaussian(
+            log_weights=jnp.log(joint.sum(0)), means=jnp.asarray(means), chols=jnp.asarray(chols)
+        )
+        head = jnp.concatenate([jnp.eye(d), jnp.zeros((d, 1))], axis=-1)
+        got = _dependent_noise_bracket(
+            q, head, jnp.asarray(R_chol)[None], jnp.log(joint)[None], shared_head=True
+        )
+        lower, upper = float(got.lower[0]), float(got.upper[0])
+    truth, se = _monte_carlo_conditional_entropy(means, chols, joint, R_chol)
+    q_u = joint.sum(1)
+    floor = float(q_u @ (d * np.log(np.asarray(noise_sds)) + 0.5 * d * np.log(2 * np.pi * np.e)))
+    ceiling = floor - float(q_u @ np.log(q_u))
+    assert floor - 1e-9 <= lower <= upper <= ceiling + 1e-9
+    assert lower - 4 * se <= truth <= upper + 4 * se, (lower, truth, upper, se)
+    if len(set(noise_sds)) == 1:
+        assert upper - lower < 1e-9 and abs(lower - floor) < 1e-9

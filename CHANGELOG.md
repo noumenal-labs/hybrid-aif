@@ -5,6 +5,61 @@ recorded here. An entry says what to change when upgrading, where there is
 anything. What the library can do now is in `docs/capabilities.md`, and the
 decisions behind it are in `docs/design/`.
 
+## 0.28.0 (2026-12-10)
+
+Fixes and settings from a consumer's upgrade from 0.9 to 0.27: per-factor mixture settings, a
+tighter information-gain interval, a cheaper eager call, and `build` taking a `Description`.
+
+- `mixture_k`, `mixture_schedule` and `mixture_surplus` each take one value or a mapping by
+  state factor name. A `mixture_k` mapping names every mixture-carried state factor; a schedule
+  or surplus mapping may leave factors out, which take `"runnalls"` and 0. `merge` no longer
+  refuses components whose settings differ: the composite keeps one value where they agree and
+  a mapping otherwise. `describe` refuses settings that differ across factors (description
+  format 0.3 has one value for each).
+- An eager face converts its params to the internal form once per call, where every internal
+  reader converted them again (71 times in one decision of a one-factor model): an eager
+  `infer_states` and `act` on that model take 13.5 ms where they took 19.5 ms. Results are
+  unchanged.
+- The warning for a face called eagerly more than ten times on one System is
+  `hybrid_aif.debug.EagerCallWarning`, a subclass of `RetraceWarning`, and is reported at the
+  caller's line (it was reported at a line inside equinox). Nothing was traced again when it
+  fires: it says the calls are not compiled.
+- A linear-Gaussian modality's information gain about a mixture-carried factor, where an
+  unselected parent of the modality is one of the factor's own discrete parents, has a narrower
+  interval: exact where the noise is the same at every level of that parent (it was
+  `[−H(q(parent)), 0]` around a true zero, so its midpoint charged every policy), and the
+  interval of the independent case where the components do not depend on the parent. Planner
+  scores change for such models. The record is `docs/design/per-variable-infogain.md`
+  (addendum of 2026-12-10).
+- `build` takes what `describe` returns: `build(describe(system, params))` builds the
+  document with its arrays.
+
+Upgrading: planner scores change for a linear-Gaussian modality with an unselected parent among
+the read factor's own discrete parents, toward the true gain. Code that catches
+`RetraceWarning` still catches the eager-call warning.
+
+Outstanding:
+
+- The divergence between two Gaussian mixtures (`MixtureGaussian.kl_to`, read by risk terms
+  whose belief and target are both mixtures) bounds the cross-entropy and the entropy apart, so
+  its interval is `[0, 0.2 to 0.4]` nats for two equal three-component mixtures and its midpoint
+  is positive there. A second upper end that gives exactly 0 (the variational bound of Hershey
+  and Olsen, 2007) was built and measured and is left out: the risk term's ends would no longer
+  be those of cross-entropy less entropy, and it adds four alternating updates over the pairs
+  of components (a gradient about 1.3 times the time).
+- A linear-Gaussian gain's lower end can still be below zero where its interval is loose. It is
+  not cut at zero: the cut moves the midpoint away from the truth
+  (`docs/design/per-variable-infogain.md`, addendum of 2026-12-10).
+- Description format 0.3 holds one `mixture_k` and one `mixture_schedule` for a document:
+  `mixture_surplus` and settings that differ by state factor have no document form, and wait
+  for the next format version.
+- With exactly one component per configuration of a mixture factor's discrete parents, results
+  are far from their large-budget values in this release and in 0.26.0 alike (the note added
+  to 0.27.0 below). No warning is raised for such a budget.
+- Each model built in one process keeps about 0.2 GB of compiled programs after it is dropped
+  (0.17 GB on 0.26.0), until `jax.clear_caches()`. Compile time and peak memory per model have
+  not been worked on.
+
 ## 0.27.0 (2026-12-05)
 
 Joint posterior over a mode-aligned mixture factor and its discrete parents. A mixture factor
@@ -70,7 +125,15 @@ components is approximate as before.
 
 Upgrading: results change for a `mode_aligned` mixture factor whose transition has discrete
 parents, and for a mixture factor observed through such parents, toward the exact joint; other
-models are unchanged. A prior for such a factor supplied as a plain mixture or a Gaussian is
+models are unchanged. (Added 2026-12-10: with exactly one component per configuration of the
+discrete parents a result can be further from its large-budget value than it was. In a
+consumer's model with three configurations, 0.26.0 and 0.27.0 agree at budgets 6 to 24 (an
+estimate of 9.85 mm); at `mixture_k=3` 0.26.0 gave 9.95 mm and 0.27.0 gives 10.14 mm. One more
+component (`mixture_k=4`, or `mixture_surplus=1`) gives 9.86 mm. That budget is far from
+converged in both releases: on the one update where they differ, their errors against the
+large-budget posterior are 0.62 mm and 0.71 mm, in different directions, and with a single
+switching Gaussian modality in the update they are equal.)
+A prior for such a factor supplied as a plain mixture or a Gaussian is
 now independent of the parents (a mixture whose component count was a multiple of the
 configurations was read as laid out in banks, and a Gaussian was put in the first bank): for a
 prior in banks pass `ModeMixtureGaussian.from_banks(prior, parent_sizes)`. Code that needs a
@@ -193,3 +256,23 @@ every tick. Give a black box an in-port for every action position that takes an 
 | 0.3.0 | 2026-07-27 | Parameter learning through the faces |
 | 0.2.0 | 2026-07-27 | The hybrid `System` milestone |
 | 0.1.0 | 2026-07-21 | First milestone |
+
+### Changes of behaviour in earlier releases that raise no error
+
+A declaration written for an earlier release builds without a message and can decide
+differently after these:
+
+- **0.10.0, a partial `epistemic` selection.** A modality's information gain is its
+  information about the selected variables among its parents, with the unselected parents
+  averaged under the current belief. It was the modality's whole gain. `epistemic=True` is
+  unchanged. A consumer selecting a modality's continuous parent and not its two discrete
+  ones saw one query where there were five, since what an answer says about the unselected
+  parents no longer counts. For the earlier
+  value select the modality itself, or every parent of it. The record is
+  `docs/design/per-variable-infogain.md` (V9).
+- **0.15.0, `epistemic` naming a Gaussian- or mixture-carried state factor.** It selects
+  information gain only: what the factor's modalities tell about it. The drive toward low
+  predicted uncertainty, the leaf `−H[q(x)]` such a selection also mounted, is the separate
+  term `terms=("uncertainty:<factor>",)`. Without it a planner can prefer an action that
+  widens the belief, because the next observation then tells more. A factor no modality
+  observes raises when `epistemic` names it. The record is the same note (V11, decision 4).

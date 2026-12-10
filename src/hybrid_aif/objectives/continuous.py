@@ -993,14 +993,63 @@ def _noise_mixture_entropy(
     return Interval(lower=jnp.where(equal, lower, floor), upper=jnp.where(equal, upper, ceiling))
 
 
-def _dependent_noise_bracket(R_chol: Array, log_q_u: Array) -> Interval:
+def _dependent_noise_bracket(
+    q: MixtureGaussian, head: Array, R_chol: Array, log_suk: Array, shared_head: bool
+) -> Interval:
     """``E H[y | x, s]`` per selected configuration ``s`` when the unselected modes ``u`` depend
-    on ``x`` given ``s``, an Interval ``(P,)``: the guaranteed bracket ``[Σ_u q(u | s) H[y | x,
-    s, u], that + H(q(u | s))]``, ``log_q_u`` ``(P, U)`` the log of ``q(u | s)`` and
-    ``R_chol`` split ``(P, U, ...)``."""
+    on ``x`` given ``s``, an Interval ``(P,)``. ``log_suk`` ``(P, U, K)`` is the log of
+    ``q(u, k | s)`` over the unselected modes and the factor's components, ``head`` and
+    ``R_chol`` are split ``(P, U, ...)``.
+
+    With ``floor = Σ_u q(u | s) H[y | x, s, u]``, the guaranteed bracket is ``[floor, floor +
+    H(q(u | s))]``. Where the head is equal across the unselected modes (statically shared, or
+    per-mode with exactly equal values, compared at run time per selected configuration) the
+    residual ``y − H x − c`` is the zero-mean noise mixture under ``q(u | x, s)``, and with its
+    Kolchinsky–Tracey pair ``[N_lower, N_upper]`` under the weights ``q(u | s)`` the interval is
+
+    ``[max(floor, N_lower − Ī), min(floor + H(q(u | s)), N_upper, ½ log|2πe Σ_u q(u | s) R_u|)]``
+
+    with ``Ī`` an upper bound on ``I(u; x | s)``, the Kolchinsky–Tracey upper bound on
+    ``H[x | s]`` less the lower bounds on ``H[x | s, u]``, kept within ``[0, H(q(u | s))]``.
+    The upper end holds because a mixture's entropy is concave in its weights, whose mean over
+    ``x`` is ``q(u | s)``; the lower because ``H[y | x] = H[y | x, u] + H[u | x] − H[u | x, y]``
+    and the residual tells at least as little about ``u`` as ``(x, y)`` does. The interval is the
+    point ``floor`` where the noise is equal across ``u``, and the pair itself where the
+    components do not depend on ``u``.
+    """
+    log_q_u = _logsumexp(log_suk, axis=2)  # (P, U)
     q_u = jnp.exp(log_q_u)
     floor = jnp.einsum("pu,pu->p", q_u, _observation_entropy(R_chol))
-    return Interval(lower=floor, upper=floor - jnp.sum(xlogy(q_u, q_u), axis=-1))
+    h_u = -jnp.sum(xlogy(q_u, q_u), axis=-1)
+    ceiling = floor + h_u
+    p, u, d_obs = R_chol.shape[0], R_chol.shape[1], R_chol.shape[-1]
+    noise = MixtureGaussian(
+        log_weights=log_q_u, means=jnp.zeros((p, u, d_obs), R_chol.dtype), chols=R_chol
+    ).entropy()
+    noise_cov = jnp.einsum("pu,puij->pij", q_u, R_chol @ jnp.swapaxes(R_chol, -1, -2))
+    max_ent = _observation_entropy(jnp.linalg.cholesky(noise_cov))
+    # an upper bound on I(u; x | s) = H[x | s] − Σ_u q(u | s) H[x | s, u]
+    k = q.num_components
+    means = jnp.broadcast_to(q.means, (p, k) + q.means.shape[-1:])
+    chols = jnp.broadcast_to(q.chols, (p, k) + q.chols.shape[-2:])
+    state = MixtureGaussian(
+        log_weights=_logsumexp(log_suk, axis=1), means=means, chols=chols
+    ).entropy()
+    empty = jnp.isneginf(log_q_u)  # a mode of no mass has no conditional and no weight
+    given = jnp.where(empty[..., None], 0.0, log_suk - jnp.where(empty, 0.0, log_q_u)[..., None])
+    state_given = MixtureGaussian(
+        log_weights=given,
+        means=jnp.broadcast_to(means[:, None], (p, u) + means.shape[1:]),
+        chols=jnp.broadcast_to(chols[:, None], (p, u) + chols.shape[1:]),
+    ).entropy()
+    info = jnp.clip(state.upper - jnp.einsum("pu,pu->p", q_u, state_given.lower), 0.0, h_u)
+    upper = jnp.minimum(jnp.minimum(ceiling, noise.upper), max_ent)
+    upper = jnp.maximum(upper, floor)
+    lower = jnp.clip(noise.lower - info, floor, upper)
+    if shared_head:
+        return Interval(lower=lower, upper=upper)
+    equal = jnp.all(head == head[:, :1], axis=(1, 2, 3))  # (P,): one head across u
+    return Interval(lower=jnp.where(equal, lower, floor), upper=jnp.where(equal, upper, ceiling))
 
 
 def selected_obs_entropy(
@@ -1028,7 +1077,8 @@ def selected_obs_entropy(
     ``q(s)`` is their marginal, and given ``s`` the components and the unselected modes take their
     conditional. Where an unselected mode is among the factor's own mode parents it depends on
     ``x`` given ``s``, and with the factor selected the leaf is the guaranteed bracket
-    ``[E H[y | x, mode], that + H(q(u | s))]``.
+    ``[E H[y | x, mode], that + H(q(u | s))]``, narrowed where the head is equal across the
+    unselected modes (:func:`_dependent_noise_bracket`).
 
     Design: docs/design/per-variable-infogain.md V9
     """
@@ -1064,7 +1114,7 @@ def selected_obs_entropy(
         q_p = jnp.exp(log_s)
         dependent = any(o for o, k in zip(mode_beliefs.own, keep, strict=True) if not k)
         if selected[0] and dependent:
-            h = _dependent_noise_bracket(R_chol, _logsumexp(cond, axis=2))
+            h = _dependent_noise_bracket(m, head, R_chol, cond, shared_head)
         elif selected[0]:
             comp_w = jnp.exp(_logsumexp(cond, axis=1))  # (P, K): the components given s
             h = _noise_mixture_entropy(m, head, R_chol, log_q_u, shared_head, comp_w)
