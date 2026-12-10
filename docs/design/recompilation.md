@@ -208,7 +208,9 @@ The eager nudge: a face (`infer_states`, `infer_policies`, `act`, `update_empiri
 `learn`) called eagerly more than ten times on one System object, counted per face and only for
 the outermost call outside any trace, emits one `RetraceWarning` per System object, saying that
 eager dispatch re-traces and runs operation by operation every call and pointing to
-`System.compiled()`. (Measured 2026-11-04: a mixed-planner call took 40 ms compiled and 4 s
+`System.compiled()`. (2026-12-10: the warning is `EagerCallWarning`, a subclass of
+`RetraceWarning`, reported at the caller's line, after a consumer read it as a second trace of
+a compiled System; it was reported at a line inside equinox.) (Measured 2026-11-04: a mixed-planner call took 40 ms compiled and 4 s
 eagerly, flat in the number of gradient steps.) The count lives in a module-level table keyed by
 object identity with a weak reference (the System's hash is by value, so equal Systems are counted
 apart) and the System is not mutated. pytest does not turn warnings into errors in this

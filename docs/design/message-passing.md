@@ -425,6 +425,50 @@ Open, for a round of its own with the considerations for and against aired:
 - How much the relation between the grains must be tuned per situation, and so how flexible
   it must be.
 
+*How the grains relate (round of 2026-12-07 and 08; Alex: "this makes sense", to be recorded).*
+Three options were aired: (a) message passing nested in a tick, with an order and a count;
+(b) message passing as its own clocked layer, messages carried between ticks, so that a system
+observes and acts before its message passing has settled; (c) as (a), with the message state
+explicit, so that it can be returned from one tick and passed into the next.
+
+- *The account.* A schedule is recursive: an order over update units and a count, where a unit
+  may itself be a schedule. A node stepped by `run` is a unit whose own update is a schedule
+  over its factors, so `tick_order` and the sweep's order are one notion at different depths,
+  and a timescale is a count, set by hand or by a rule. There is no named message-passing
+  layer. An observation is a message from a clamped edge (Alex), which agrees with
+  nesting-and-coupling.md N8: what crosses between nodes of `run` is a sample. A node stepped
+  by `run` is not a factor-graph node: it is a System component with a step, and the step
+  also does what is not a message (it samples an action, writes learned parameters back,
+  advances the time slice).
+- *What stays special is the time slice, not message passing.* After a tick the posterior
+  becomes the next slice's prior and the old slice receives no more messages. Acting before
+  settling therefore needs a window of slices in the graph, which is a different engine. That
+  is what (b) comes to; it is not built, and is taken up only if a model needs it.
+- *What is built.* (a): the sweep takes an order and damping, both fixed at trace time
+  (project-brief.md: schedules stay static). Damping is the remedy for the cycling of E7 that
+  keeps shape-identical factors stacked in one update. Of (c), one piece: the message state is
+  explicit in the kernel interface of M3 and nowhere else, and a warm start from the previous
+  tick's messages is measured there before messages are carried anywhere else. A warm start
+  saves nothing unless the count drops with it. The start of the sweep from the prior (E7,
+  withdrawn) measured accuracy, not the iterations to converge, so it does not settle this.
+- *What is not built.* One uniform unit for every update: the specialised routes (fused
+  leaves, hoisted tables, the (prepare, step) pair) are where the speed is. It waits for open
+  question 13 of project-brief.md. A sequential or random order over factors serialises the
+  stacked update, and a count set by a tolerance is a `while_loop`, which is not
+  differentiated in reverse (M5) and under `vmap` runs every batch member as long as the
+  slowest.
+- *Gate.* With default settings the computation is today's, and timings on the existing
+  benchmarks are within noise.
+- *Noted.* arXiv 2605.29467 (Lukashchuk et al. 2026: five node types closed under variational
+  message passing, run on RxInfer) was read for what it would ask of M7. Three allowances: a
+  message outside the family of the edge's belief (the marginal is then a projection, found by
+  an inner iteration, and the node's contribution depends on the receiving edge's own belief);
+  nodes that read messages where mean-field nodes read marginals (deterministic nodes); an
+  inner solve per edge, which in the account above is one more depth of schedule. Nothing is
+  built for it.
+
+Still open in M9: the sweep's default order.
+
 *What it touches.* project-brief.md keeps the simultaneous sweep as an invariant because
 shape-identical factors can then be stacked into one update. Simultaneous with damping keeps
 that as it is; a sequential order keeps it where factors sharing no modality are updated

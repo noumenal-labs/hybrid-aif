@@ -263,9 +263,12 @@ def test_the_eager_nudge_fires_once_after_the_eleventh_call():
         warnings.simplefilter("error", RetraceWarning)
         for _ in range(debug.EAGER_CALL_LIMIT):
             system.infer_states(params, obs)
-    with pytest.warns(RetraceWarning, match=r"System\.compiled\(\)") as caught:
+    with pytest.warns(debug.EagerCallWarning, match=r"System\.compiled\(\)") as caught:
         system.infer_states(params, obs)
     assert len(caught) == 1
+    #  a RetraceWarning, reported at this file's line and not inside the library or equinox
+    assert issubclass(debug.EagerCallWarning, RetraceWarning)
+    assert caught[0].filename == __file__
     with warnings.catch_warnings():
         warnings.simplefilter("error", RetraceWarning)
         for _ in range(5):

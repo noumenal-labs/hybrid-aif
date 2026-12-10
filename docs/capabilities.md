@@ -432,7 +432,7 @@ What the library can do, shipped only. Details: `project-brief.md` (architecture
   does the same for any `eqx.filter_jit` function). Called eagerly, a face re-traces and
   dispatches operation by operation on every call (a mixed-planner call that takes 40 ms
   compiled takes about 4 s), and an eager face called more than ten times on one System warns
-  once. The hand-wrapped way: the faces are eager and pure, so the tick (`infer_states`, `act`,
+  once (`hybrid_aif.debug.EagerCallWarning`, a `RetraceWarning`). The hand-wrapped way: the faces are eager and pure, so the tick (`infer_states`, `act`,
   `update_empirical_prior`, and `learn` where a slot learns) is
   wrapped once per model shape in `eqx.filter_jit` or `jax.jit`, with the System passed as an
   argument and only values changing between ticks, and each face then traces once (where a

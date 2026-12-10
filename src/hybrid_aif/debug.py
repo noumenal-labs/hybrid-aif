@@ -10,8 +10,10 @@ repeat trace with nothing intended to change is the cost the warning reports.
 ``eqx.filter_jit``.
 
 :meth:`hybrid_aif.system.System.compiled` returns a compiled System with the watcher on by
-default. :func:`note_eager_call` backs the nudge that fires once per System object after one of
-its faces has run eagerly more than ``EAGER_CALL_LIMIT`` times.
+default. :func:`note_eager_call` backs the nudge, an :class:`EagerCallWarning` (a
+:class:`RetraceWarning`) that fires once per System object after one of its faces has run eagerly
+more than ``EAGER_CALL_LIMIT`` times, reported at the line of the caller's code that made the
+call.
 
 Design: docs/design/recompilation.md R6, R7.
 """
@@ -21,6 +23,7 @@ from __future__ import annotations
 import dataclasses
 import functools
 import inspect
+import os
 import threading
 import warnings
 import weakref
@@ -56,7 +59,14 @@ except Exception:  # noqa: BLE001  pragma: no cover
     pass
 
 
-__all__ = ["EAGER_CALL_LIMIT", "RetraceWarning", "Watched", "note_eager_call", "watch"]
+__all__ = [
+    "EAGER_CALL_LIMIT",
+    "EagerCallWarning",
+    "RetraceWarning",
+    "Watched",
+    "note_eager_call",
+    "watch",
+]
 
 #: An eager face called more often than this on one System object triggers the nudge.
 EAGER_CALL_LIMIT = 10
@@ -64,6 +74,20 @@ EAGER_CALL_LIMIT = 10
 
 class RetraceWarning(RuntimeWarning):
     """A compiled function was traced again, or an eager loop retraces every call."""
+
+
+class EagerCallWarning(RetraceWarning):
+    """A System's face has run eagerly many times: nothing was compiled, so nothing was traced
+    again, and every such call pays tracing and operation-by-operation dispatch."""
+
+
+def _package_dir(module: Any) -> str:
+    return os.path.dirname(os.path.abspath(module.__file__)) + os.sep
+
+
+#: Frames in these packages are passed over when the nudge is attributed to a line: the caller's
+#: code is the first frame outside them (a bound method of a System goes through equinox).
+_INTERNAL_PREFIXES = (os.path.dirname(os.path.abspath(__file__)) + os.sep, _package_dir(eqx))
 
 
 # ---------------------------------------------------------------------------- the watcher
@@ -294,8 +318,8 @@ def note_eager_call(system: Any, face: str) -> None:
             "an eager call re-traces and dispatches operation by operation every time, which a "
             "per-tick loop pays on each tick and which can be orders of magnitude slower than "
             "a compiled call. System.compiled() returns the same faces compiled once.",
-            RetraceWarning,
-            stacklevel=3,
+            EagerCallWarning,
+            skip_file_prefixes=_INTERNAL_PREFIXES,
         )
 
 

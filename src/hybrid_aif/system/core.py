@@ -2715,6 +2715,8 @@ class System(eqx.Module):
     def _p(self, params: "SystemParams"):
         """``params`` with positional per-variable containers, the form the internals index.
         Idempotent (positional containers pass through)."""
+        if keyed.is_positional_view(params):
+            return params
         return keyed.params_positional(self._names(), params)
 
     def _params_in(self, params: "SystemParams", face: str):

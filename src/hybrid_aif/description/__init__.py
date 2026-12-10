@@ -2126,7 +2126,7 @@ def _write_configuration(
 
 
 def build(
-    document: Mapping[str, Any],
+    document: Mapping[str, Any] | Description,
     *,
     arrays: Mapping[str, np.ndarray] | None = None,
     key: Array | None = None,
@@ -2137,9 +2137,13 @@ def build(
     Validates the document first, every fault a :class:`DescriptionError` naming the address and
     what to write instead, then constructs the declaration and runs ``System._validate``.
     ``arrays`` is the arrays file for ``ref`` clamps, keyed by the key part of the ref; ``key``
-    draws the values of ``{"init": ...}`` clamps. A document in an earlier version is refused
-    with a sentence naming the release that reads it.
+    draws the values of ``{"init": ...}`` clamps. ``document`` may be what :func:`describe`
+    returned, a :class:`Description`: its document is built with its arrays, unless ``arrays``
+    is given. A document in an earlier version is refused with a sentence naming the release
+    that reads it.
     """
+    if isinstance(document, Description):
+        document, arrays = document.document, document.arrays if arrays is None else arrays
     version = document.get(KEY) if isinstance(document, Mapping) else None
     if version is None:
         raise DescriptionError(f"not a hybrid-aif description: the {KEY!r} key is missing")

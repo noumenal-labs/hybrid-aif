@@ -226,6 +226,16 @@ def test_every_array_placement_round_trips(models, mode):
     _assert_same(params, p2, mode)
 
 
+@pytest.mark.parametrize("mode", ["inline", "file"])
+def test_build_takes_what_describe_returns(models, mode):
+    """``build`` given the ``Description`` itself builds its document with its arrays."""
+    system, params = models["tiny_rssm"]
+    description = describe(system, params, arrays=mode)
+    s2, p2 = build(description)
+    _assert_same(system, s2)
+    _assert_same(params, p2, mode)
+
+
 def _leaves(clamp):
     """Every leaf clamp of a clamp tree."""
     if isinstance(clamp, dict) and not ({"ref", "init"} & set(clamp)):

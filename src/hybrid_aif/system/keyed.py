@@ -38,6 +38,7 @@ Design: docs/design/control-states.md C10.
 """
 
 import dataclasses
+import weakref
 from collections.abc import Mapping
 from typing import Any, Literal, NamedTuple
 
@@ -768,6 +769,29 @@ def _resolve_slot(names: FaceNames, params: Any, slot: str, entries: list, refs:
     return out
 
 
+#: The positional views :func:`params_positional` has returned, by ``id``; the weak reference
+#: tells a view from a later object at the same address and drops the entry with the view.
+_POSITIONAL_VIEWS: dict[int, weakref.ref] = {}
+
+
+def is_positional_view(params: Any) -> bool:
+    """Whether ``params`` is an object :func:`params_positional` returned, which it returns
+    again unchanged."""
+    ref = _POSITIONAL_VIEWS.get(id(params))
+    return ref is not None and ref() is params
+
+
+def _note_positional_view(view: Any) -> Any:
+    ident = id(view)
+    try:
+        _POSITIONAL_VIEWS[ident] = weakref.ref(
+            view, lambda _, ident=ident: _POSITIONAL_VIEWS.pop(ident, None)
+        )
+    except TypeError:  # an object that cannot be weakly referenced is converted every time
+        pass
+    return view
+
+
 def params_positional(names: FaceNames, params: Any, face: str = "params") -> Any:
     """``params`` with its per-variable containers as tuples in node order (the internal form).
 
@@ -776,8 +800,11 @@ def params_positional(names: FaceNames, params: Any, face: str = "params") -> An
     ``likelihood`` entry that is a :class:`~hybrid_aif.factors.Parameter` is replaced by the
     declaration it names in ``params.parameters``, so every reader's position holds its variable's
     table; the view records which positions are references (``references``), and
-    :func:`params_keyed` puts the tokens back.
+    :func:`params_keyed` puts the tokens back. A view this function returned passes through
+    without being read again.
     """
+    if is_positional_view(params):
+        return params
     out = {}
     refs = {(slot, i): home for slot, i, home in getattr(params, "references", ())}
     for slot in SLOTS:
@@ -807,7 +834,7 @@ def params_positional(names: FaceNames, params: Any, face: str = "params") -> An
         noise = _resolve_noise(names, params, out)
         if noise is not None:
             out["noise_references"] = noise
-    return dataclasses.replace(params, **out) if out else params
+    return _note_positional_view(dataclasses.replace(params, **out) if out else params)
 
 
 def _with_noise(slot: str, decl: Any, field: str, home: Any, reader: str) -> Any:

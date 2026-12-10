@@ -98,6 +98,23 @@ def test_act_and_update_empirical_prior_speak_keyed_actions():
     assert marginals["u_location"].probs.shape == (5,)
 
 
+def test_a_positional_view_passes_through_and_a_changed_mapping_is_read_again():
+    """The internal form of params is produced once: converting the view again returns the same
+    object. The keyed params are read at every call, so an entry replaced in a keyed container
+    is seen by the next conversion."""
+    system, params = tmaze_system()
+    view = system._p(params)
+    assert system._p(view) is view
+    assert system._p(params) is not view
+    first = next(iter(params.likelihood))
+    other = dataclasses.replace(
+        params.likelihood[first], log_table=params.likelihood[first].log_table + 1.0
+    )
+    params.likelihood[first] = other
+    assert system._p(params).likelihood[0] is other
+    assert view.likelihood[0] is not other
+
+
 def test_the_unknown_kind_is_refused():
     system, _ = tmaze_system()
     with pytest.raises(ValueError, match="kind must be one of"):
